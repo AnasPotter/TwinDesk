@@ -16,13 +16,13 @@ const { interfaces, isIPv4, sameNet } = require('./discovery');
 const T = P.T;
 
 class Sender extends EventEmitter {
-  constructor(link) {
+  constructor(link, base = 0) {
     super();
     this.link = link;
     this.win = null;
     this.ready = false;
     this.queue = [];
-    this.counter = 0;
+    this.counter = base || 0; // extra streams start high so their session numbers never meet stream 0's
     this.live = new Set(); // sessions started and not stopped
     this.windows = new Set(); // the live sessions that are app windows (tagged win: 'send')
     this.options = new Map();

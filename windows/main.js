@@ -51,6 +51,8 @@ const FileRecv = require('./filerecv');
 const DragRecv = require('./dragrecv');
 const Sshd = require('./sshd');
 const PcScreen = require('./pcscreen');
+const { PcScreenAll } = require('../shared/pcscreen-all.js');
+const { channel: screenChannel } = require('../shared/screen-ch.js');
 const PcApps = require('./pcapps');
 const PeerApps = require('./peerapps');
 const Sender = require('./sender');
@@ -205,6 +207,7 @@ let apps = null;
 let sound = null;
 let mic = null; // Audio › Microphone (shared/mic.js), loaded only while one of its switches is on
 let pcScreen = null;
+let screenAll = null; // every monitor of this PC on one viewer (shared/pcscreen-all.js)
 let pcApps = null;
 let peerApps = null; // The other PC's apps here
 let vdd = null;
@@ -575,7 +578,16 @@ function start() {
   sender.on('stats', (_, s) => { screenStats = { codec: s.codec, encoder: s.encoder, at: Date.now() }; }); // Engines in use
   sender.codec = () => settings.pcScreen.codec; // Share screen › Encoder
   require('./native-screen').setting = () => settings.pcScreen.capture; // Share screen › Capture
-  pcScreen = new PcScreen({ link, helper, sender, vdd, settings, inputAllowed: () => kvm.mode === 'home', onChange: pushState, needDriver: () => goTab('pc-mac') });
+  // Stream 0 is the screen share there always was (no ch); extra monitors ("all screens", shared/screen-ch.js)
+  // answer on channels 1… of the same link.
+  pcScreen = new PcScreen({ link: screenChannel(link, 0), helper, sender, vdd, settings, inputAllowed: () => kvm.mode === 'home', onChange: pushState, needDriver: () => goTab('pc-mac') });
+  screenAll = new PcScreenAll({
+    link,
+    primary: pcScreen,
+    make: (l, ch) => new PcScreen({ link: l, helper, sender: new Sender(l, 1000000 * ch), vdd, settings, inputAllowed: () => kvm.mode === 'home', onChange: pushState, needDriver: () => goTab('pc-mac') }),
+    displays: () => realScreenDisplays(vdd),
+    onChange: pushState,
+  });
   pcApps = new PcApps({ link, helper, sender, settings, inputAllowed: () => kvm.mode === 'home', onChange: pushState });
   peerApps = new PeerApps({ link, settings, popup: (kind, text) => hud.show(kind, text), peerName, onChange: pushState });
   // Apps › Move windows: a window grabbed with the move key crossed with the pointer. A
@@ -1503,6 +1515,22 @@ function applyShelfWatch() {
   shelfWatcher.apply();
 }
 
+// This PC's real monitors (not the virtual ones Extend or Add virtual display made), in the order a
+// viewer lays them out: left to right, top to bottom. For "all screens" (shared/pcscreen-all.js).
+function realScreenDisplays(v) {
+  try {
+    const scr = require('electron').screen;
+    const prim = scr.getPrimaryDisplay();
+    const virt = v ? [v.mon, ...(v.extraMons || [])].filter(Boolean) : [];
+    const rect = (d) => (typeof scr.dipToScreenRect === 'function' ? scr.dipToScreenRect(null, d.bounds) : d.bounds);
+    return scr.getAllDisplays().map((d) => {
+      const r = rect(d);
+      return { id: String(d.id), x: r.x, y: r.y, w: r.width, h: r.height, primary: d.id === prim.id,
+        virt: virt.some((m) => Math.abs(r.x - m.x) <= 16 && Math.abs(r.y - m.y) <= 16) };
+    }).filter((d) => !d.virt).sort((a, b) => (a.x - b.x) || (a.y - b.y));
+  } catch (_) { return []; }
+}
+
 function pushState() {
   if (pushQueued) return;
   pushQueued = true;
@@ -2028,6 +2056,7 @@ app.on('before-quit', () => {
   quitting = true;
   saveBounds();
   if (discovery) discovery.stop();
+  if (screenAll) screenAll.shutdown();
   if (pcScreen) pcScreen.shutdown();
   if (vdd) vdd.shutdown(); // no virtual monitor stays behind (#528)
   if (pcApps) pcApps.shutdown();

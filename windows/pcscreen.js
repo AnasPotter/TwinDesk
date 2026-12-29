@@ -8,6 +8,8 @@
 // while it is false. A peer that never sends one (an older app) counts as watching, after a moment
 // for its first policy to arrive. We tell the viewer what we share (`screen.state`) and, when
 // "Let <peer> start and switch this screen" is on (pcScreen.remote), obey its `screen.ctl`.
+// An extra stream (shared/screen-ch.js, ch 1…3) is another real monitor for a viewer asking for all
+// screens (screen.policy multi + all; shared/pcscreen-all.js): it only mirrors its own monitor.
 const { desktopCapturer, powerMonitor, screen: displays } = require('electron');
 const P = require('../shared/protocol.js');
 const RemoteInput = require('./remote-input');
@@ -23,7 +25,7 @@ class PcScreen {
   constructor(opts) {
     Object.assign(this, opts);
     this.mode = 'off'; // 'off' | 'mirror' | 'extend' — never saved
-    this.mac = { accept: false, width: 0, height: 0, told: false }; // the viewer's screen.policy (told: it sent one)
+    this.mac = { accept: false, width: 0, height: 0, told: false, multi: false, all: false }; // the viewer's screen.policy (told: it sent one); multi/all: shared/screen-ch.js, screen-all.js
     this.sending = null; // {session, displayId, rect (physical px), key}
     this.status = { status: 'off', error: '', name: '', width: 0, height: 0 };
     this.input = new RemoteInput(opts);
@@ -32,19 +34,12 @@ class PcScreen {
     this.retries = 0;
     this.retryTimer = null;
     this.modeRequest = 0;
+    this.monitorId = null; // this stream's own Mirror monitor (all screens: the extra ones); else the shared setting's
     this.lastMode = 'mirror'; // what screen.ctl {share:true} starts (the last mode used)
     this.stateKey = ''; // the last screen.state sent on this connection
 
     const link = this.link;
-    link.on('welcome', () => {
-      this.mac = { accept: false, width: 0, height: 0, told: false };
-      this.stateKey = '';
-      clearTimeout(this.policyTimer);
-      this.policyTimer = setTimeout(() => { // never told: an older app, always watching
-        if (!this.mac.told) { this.mac.accept = true; this.apply(); }
-      }, 1500);
-      this.apply();
-    });
+    link.on('welcome', () => this.welcome());
     link.on('closed', () => { ++this.modeRequest; clearTimeout(this.policyTimer); this.mac.accept = false; this.stateKey = ''; this.apply(); });
     // The session moved (Bluetooth -> a Wi-Fi Direct link, or back): a session offered on the old path
     // never connects on the new one; the transport is part of the key, so apply() starts again.
@@ -56,7 +51,7 @@ class PcScreen {
       // A viewer that only says accept keeps the size it told before (Windows viewers send no size).
       const width = n(m.width) || (m.width === undefined ? this.mac.width : 0);
       const height = n(m.height) || (m.height === undefined ? this.mac.height : 0);
-      this.mac = { accept: m.accept === true, width, height, told: true };
+      this.mac = { accept: m.accept === true, width, height, told: true, multi: m.multi === true, all: m.all === true };
       if (this.mode === 'extend' && this.cfg.extendSize === 'mac' && size !== this.mac.width + 'x' + this.mac.height) this.sizeExtend();
       else this.apply();
     });
@@ -86,6 +81,17 @@ class PcScreen {
     // nothing else changes when it's unlocked (#81). Unlocked or awake: at once, and again a moment
     // later (the desktop may not be capturable yet).
     for (const ev of ['unlock-screen', 'resume']) powerMonitor.on(ev, () => { this.retries = 0; this.apply(); this._retryLater(); });
+  }
+
+  // The device is there (a link event, or shared/pcscreen-all.js making an extra stream after it connected).
+  welcome() {
+    this.mac = { accept: false, width: 0, height: 0, told: false, multi: false, all: false };
+    this.stateKey = '';
+    clearTimeout(this.policyTimer);
+    this.policyTimer = setTimeout(() => { // never told: an older app, always watching
+      if (!this.mac.told && !this.link.ch) { this.mac.accept = true; this.apply(); } // an extra stream (ch) waits for its viewer
+    }, 1500);
+    this.apply();
   }
 
   // The capture ended by itself: try again while it's still wanted.
@@ -225,7 +231,7 @@ class PcScreen {
       if (best) this.missLogged = false;
       return best;
     }
-    return all.find((d) => String(d.id) === this.cfg.monitor) || displays.getPrimaryDisplay();
+    return all.find((d) => String(d.id) === (this.monitorId || this.cfg.monitor)) || displays.getPrimaryDisplay();
   }
 
   // After welcome, a policy, a settings or display change.
@@ -284,7 +290,7 @@ class PcScreen {
     this._stopSend(true);
     const mbps = this.cfg.mbps; // Share screen › Quality, for phones too
     const native = NativeScreen.mode() !== 'chromium' ? { captureRect: rect, captureWidth: rect.width, captureHeight: rect.height } : {};
-    const session = this.sender.start({ sourceId: src.id, ...native, detailSource: { width: rect.width, height: rect.height }, width, height, mbps, fps, steady, audio: this.cfg.sound, offer: { kind: 'screen', width, height } }); // its size: a viewer shapes its window to it (#255)
+    const session = this.sender.start({ sourceId: src.id, ...native, detailSource: { width: rect.width, height: rect.height }, width, height, mbps, fps, steady, audio: this.cfg.sound && !(this.link && this.link.ch), offer: { kind: 'screen', width, height } }); // its size: a viewer shapes its window to it (#255); extra streams carry no sound (the sound goes with stream 0)
     this.sending = { session, displayId: d.id, rect, key };
     this.stats = null;
     Object.assign(this.status, { status: 'starting', error: '', name: d.label || src.name, width: rect.width, height: rect.height });
@@ -302,8 +308,23 @@ class PcScreen {
   }
 
   // Both, always: the viewer keeps its Extend button even before the driver is here (extend()).
+  // An extra stream (shared/screen-ch.js: another monitor of this PC for "all screens") only mirrors its own.
   _modes() {
+    if (this.link && this.link.ch) return [];
     return ['extend', 'mirror'];
+  }
+
+  // The real monitor a mirror stream shows, as the viewer lays several out: {id, x, y, w, h, primary}.
+  _displayInfo() {
+    if (this.mode !== 'mirror') return null;
+    try {
+      const all = displays.getAllDisplays();
+      const want = String(this.monitorId || this.cfg.monitor || '');
+      const d = (want && all.find((x) => String(x.id) === want)) || displays.getPrimaryDisplay();
+      if (!d || !d.bounds) return null;
+      const b = d.bounds, primary = displays.getPrimaryDisplay();
+      return { id: String(d.id), x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height), primary: !!primary && d.id === primary.id };
+    } catch (_) { return null; }
   }
 
   // screen.state after welcome and whenever any of it changes (called with every state push).
@@ -311,6 +332,8 @@ class PcScreen {
     if (this.link.status.state !== 'connected') return void (this.stateKey = '');
     const msg = { t: T.SCREEN_STATE, on: this.mode !== 'off', mode: this.mode, remote: this.cfg.remote, input: !!this.input.allowed, modes: this._modes(), touch: true };
     if (this.place && this.mode !== 'off') msg.place = this.place; // Multi-device: which of the viewer's monitors it fills (the sharing map; older viewers ignore it)
+    const display = this._displayInfo();
+    if (display) msg.display = display; // which real monitor this stream shows (screen.policy all)
     const key = JSON.stringify(msg);
     if (key === this.stateKey) return;
     this.stateKey = key;

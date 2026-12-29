@@ -79,6 +79,12 @@ class WebHost(ctx: Context, page: String, private val core: Core, private val ov
             if (out != null) { if (kind == 2) out(msg("in.mm", "x" to a, "y" to b)); return }
             core.link.sendMove(kind, a, b, smooth)
         }
+        // The same for an extra screen of the computer (viewer.js): in.mm carries ch (shared/screen-ch.js).
+        @JavascriptInterface fun moveCh(kind: Int, a: Double, b: Double, smooth: Boolean, ch: Int) {
+            val out = outbound
+            if (out != null) { if (kind == 2) out(msg("in.mm", "x" to a, "y" to b, "ch" to ch)); return }
+            core.link.sendMove(kind, a, b, smooth, ch)
+        }
         @JavascriptInterface fun ready() = main.post {
             ready = true
             for (m in queue) deliver(m)
@@ -212,6 +218,9 @@ class Screen(core: Core) : Feature(core) {
     private var wantStart = false // the viewer opened before we knew whether the Mac shares
     private var startedByUs = false // we started the Mac's sharing: stop it when the viewer closes
     @Volatile var autoOpened = false; private set // the computer started sharing and opened the viewer: it closes when that stops
+    private val extraChannels = LinkedHashSet<Int>() // extra streams (ch 1…3): the computer's other monitors, shown beside stream 0
+    private var viewW = 0
+    private var viewH = 0
 
     val sharing get() = state?.optBoolean("on") == true
     val mode get() = state?.optString("mode") ?: ""
@@ -243,6 +252,8 @@ class Screen(core: Core) : Feature(core) {
         host = h
         resetVideo()
         viewing = true
+        viewW = w
+        viewH = hpx
         h.post(opts()) // first: the computer's name for the messages below
         lastInfo?.let { h.post(it) }
         state?.let { h.post(it) }
@@ -260,12 +271,28 @@ class Screen(core: Core) : Feature(core) {
     // The same viewer resized: update Extend's shape without restarting sharing or its controls.
     fun resize(h: WebHost, w: Int, hpx: Int) {
         if (host !== h || !viewing || w <= 0 || hpx <= 0) return
+        viewW = w
+        viewH = hpx
         if (core.link.ble) waitWifi = w to hpx
-        else core.send(msg("screen.policy", "accept" to true, "width" to w, "height" to hpx))
+        else core.send(mainPolicy(w, hpx))
+    }
+
+    // multi: the viewer takes extra streams (ch 1…3); all: show every real monitor of the computer
+    // together (Windows one-to-one and Multi-device; other computers ignore it and mirror one screen).
+    private fun mainPolicy(w: Int, hpx: Int): JSONObject =
+        msg("screen.policy", "accept" to true, "width" to w, "height" to hpx, "multi" to true, "all" to true)
+
+    private fun extraPolicy(ch: Int): JSONObject {
+        val m = msg("screen.policy", "accept" to true, "ch" to ch)
+        if (viewW > 0 && viewH > 0) {
+            m.put("width", viewW)
+            m.put("height", viewH)
+        }
+        return m
     }
 
     private fun policy(w: Int, hpx: Int) {
-        core.send(msg("screen.policy", "accept" to true, "width" to w, "height" to hpx))
+        core.send(mainPolicy(w, hpx))
         // Show the Mac's screen = the Mac starts sharing, in the mode used last.
         if (state == null) wantStart = true else startIfNeeded()
         core.changed()
@@ -321,9 +348,11 @@ class Screen(core: Core) : Feature(core) {
         waitWifi = null
         core.net.release("screen")
         if (core.link.connected) {
+            for (ch in extraChannels) core.send(msg("screen.policy", "accept" to false, "ch" to ch))
             core.send(msg("screen.policy", "accept" to false))
             if (startedByUs && sharing) control(share = false)
         }
+        extraChannels.clear()
         startedByUs = false
         autoOpened = false
         cancelDesktopWait()
@@ -373,6 +402,15 @@ class Screen(core: Core) : Feature(core) {
     internal fun onOffer(m: JSONObject, route: Link.TrustedRoute?) {
         // Link's socket can change while Core hands this message to the UI thread.
         if (route == null || !core.link.accepts(route)) return
+        val ch = m.optInt("ch", 0)
+        if (ch > 0) {
+            // Another monitor of the computer (shared/screen-ch.js): its own peer connection in the
+            // same viewer page; stream 0's session, metrics and picture stay as they are.
+            if (!viewing) return
+            extraChannels.add(ch)
+            host?.post(JSONObject(m.toString()).put("viewerGeneration", videoGeneration))
+            return
+        }
         resetVideo()
         videoSession = m.optInt("session", -1)
         videoMarker = route.marker
@@ -765,7 +803,12 @@ class Screen(core: Core) : Feature(core) {
 
     override fun onWelcome(host: Host) {
         resetVideo()
-        this.host?.post(msg("stream.stop"))
+        val h = this.host
+        if (h != null) {
+            for (ch in extraChannels) h.post(msg("stream.stop", "ch" to ch))
+            h.post(msg("stream.stop"))
+        }
+        extraChannels.clear()
         // A new session: a desktop wait of the last one is dropped, its decoded frame forgotten (#264).
         sessionEpoch++
         endPreviewSession()
@@ -793,11 +836,39 @@ class Screen(core: Core) : Feature(core) {
         endPreviewSession()
         stickyNote = false
         spaceNote = ""
-        host?.post(msg("stream.stop"))
-        host?.post(msg("viewer.input", "on" to false))
+        val h = host
+        if (h != null) {
+            for (ch in extraChannels) h.post(msg("stream.stop", "ch" to ch))
+            h.post(msg("stream.stop"))
+            h.post(msg("viewer.input", "on" to false))
+        }
+        extraChannels.clear()
     }
 
     override fun onMessage(t: String, m: JSONObject): Boolean {
+        val ch = m.optInt("ch", 0)
+        if (ch > 0) {
+            // Another monitor of the computer (shared/screen-ch.js): the viewer page lays it out beside
+            // stream 0, and each extra stream starts once we answer its screen.state with a policy.
+            when (t) {
+                "screen.state" -> {
+                    host?.post(m)
+                    if (m.optBoolean("on")) {
+                        if (viewing) {
+                            extraChannels.add(ch)
+                            if (core.link.connected) core.send(extraPolicy(ch))
+                        }
+                    } else {
+                        extraChannels.remove(ch)
+                    }
+                    return true
+                }
+                "stream.info" -> { host?.post(m); return true }
+                "stream.stop" -> { extraChannels.remove(ch); host?.post(m); core.changed(); return true }
+                "rtc.ice" -> { host?.post(m); return true }
+                else -> return false
+            }
+        }
         when (t) {
             "screen.state" -> {
                 val was = state

@@ -44,7 +44,7 @@ class PcScreen {
       // A viewer that only says accept keeps the size it told before (Windows viewers send no size).
       const width = n(m.width) || (m.width === undefined ? this.mac.width : 0);
       const height = n(m.height) || (m.height === undefined ? this.mac.height : 0);
-      this.mac = { accept: m.accept === true, width, height, told: true, multi: m.multi === true }; // multi: that viewer takes extra streams (shared/screen-ch.js)
+      this.mac = { accept: m.accept === true, width, height, told: true, multi: m.multi === true, all: m.all === true }; // multi/all: that viewer takes extra streams / every real monitor (shared/screen-ch.js, shared/pcscreen-set.js)
       if (this.mode === 'extend' && this.cfg.extendSize === 'mac' && size !== this.mac.width + 'x' + this.mac.height) this.sizeExtend();
       else this.apply();
     });
@@ -240,7 +240,7 @@ class PcScreen {
     this._stopSend(true);
     const mbps = this.cfg.mbps; // Share screen › Quality, for phones too
     const native = NativeScreen.mode() !== 'chromium' ? { captureRect: rect, captureWidth: rect.width, captureHeight: rect.height } : {};
-    const session = this.sender.start({ sourceId: src.id, ...native, detailSource: { width: rect.width, height: rect.height }, width, height, mbps, fps, steady, audio: this.cfg.sound, offer: { kind: 'screen', width, height } }); // its size: a viewer shapes its window to it (#255)
+    const session = this.sender.start({ sourceId: src.id, ...native, detailSource: { width: rect.width, height: rect.height }, width, height, mbps, fps, steady, audio: this.cfg.sound && !(this.link && this.link.ch), offer: { kind: 'screen', width, height } }); // its size: a viewer shapes its window to it (#255); extra streams carry no sound (the sound goes with stream 0)
     this.sending = { session, displayId: d.id, rect, key };
     this.stats = null;
     Object.assign(this.status, { status: 'starting', error: '', name: d.label || src.name, width: rect.width, height: rect.height });
@@ -272,11 +272,26 @@ class PcScreen {
     return ['extend', 'mirror'];
   }
 
+  // The real monitor a mirror stream shows, as a viewer with several streams lays them out.
+  _displayInfo() {
+    if (this.mode !== 'mirror') return null;
+    try {
+      const all = displays.getAllDisplays();
+      const want = String(this.monitorId || this.cfg.monitor || '');
+      const d = (want && all.find((x) => String(x.id) === want)) || displays.getPrimaryDisplay();
+      if (!d || !d.bounds) return null;
+      const b = d.bounds, primary = displays.getPrimaryDisplay();
+      return { id: String(d.id), x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height), primary: !!primary && d.id === primary.id };
+    } catch (_) { return null; }
+  }
+
   // screen.state after welcome and whenever any of it changes (called with every state push).
   sendState() {
     if (this.link.status.state !== 'connected') return void (this.stateKey = '');
     const msg = { t: T.SCREEN_STATE, on: this.mode !== 'off', mode: this.mode, remote: this.cfg.remote, input: !!this.input.allowed, modes: this._modes(), touch: true };
     if (this.place && this.mode !== 'off') msg.place = this.place; // Multi-device: which of the viewer's monitors it fills (the sharing map; older viewers ignore it)
+    const display = this._displayInfo();
+    if (display) msg.display = display;
     const key = JSON.stringify(msg);
     if (key === this.stateKey) return;
     this.stateKey = key;
@@ -379,6 +394,22 @@ PcScreen.displayModel = () => {
     id: String(d.id), name: d.label || (d.internal ? 'Built-in screen' : 'Monitor ' + (i + 1)),
     x: r.x - ox, y: r.y - oy, w: r.width, h: r.height, scale: d.scaleFactor || 1, primary: d.id === primary.id,
   }));
+};
+
+// This computer's real monitors only (not Extend's virtual monitor or the added ones): what "all screens"
+// gives a viewer (shared/pcscreen-set.js).
+PcScreen.realDisplayModel = (vdd) => {
+  const primary = displays.getPrimaryDisplay();
+  const rects = displays.getAllDisplays().map((d) => ({ d, r: displays.dipToScreenRect(null, d.bounds) }));
+  const o = rects.find(({ d }) => d.id === primary.id);
+  const ox = o ? o.r.x : 0, oy = o ? o.r.y : 0;
+  const virt = vdd ? [vdd.mon, ...(vdd.extraMons || [])].filter(Boolean) : [];
+  return rects
+    .filter(({ r }) => !virt.some((m) => Math.abs(r.x - m.x) <= 16 && Math.abs(r.y - m.y) <= 16))
+    .map(({ d, r }, i) => ({
+      id: String(d.id), name: d.label || (d.internal ? 'Built-in screen' : 'Monitor ' + (i + 1)),
+      x: r.x - ox, y: r.y - oy, w: r.width, h: r.height, scale: d.scaleFactor || 1, primary: d.id === primary.id,
+    }));
 };
 
 module.exports = PcScreen;

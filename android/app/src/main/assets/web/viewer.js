@@ -14,6 +14,9 @@
 //           stroke is drawn here at once (the ink preview, opts.ink) until the picture
 //           shows the computer's own ink
 //   soft keyboard: what is typed goes as keys (the app's Keyboard button shows it)
+//   several screens: the computer's other monitors come as extra streams (ch 1…3, shared/screen-ch.js),
+//           each with its own <video>; portrait stacks them, landscape puts them side by side, and
+//           the All / 1 / 2 picker shows every screen, or one alone (touch and pointer follow the pane)
 // The app talks to it through window.TD (send, ready, …) and window.tdRecv(message).
 // Written for WebView 72 and later (no ?., ??, Array.at): TwinDesk TV runs it on TVs whose WebView is old (android-tv/).
 'use strict';
@@ -37,8 +40,16 @@
   const t = (text, vars = {}) => (typeof TD.tr === 'function' ? TD.tr(text, JSON.stringify(vars))
     : text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)));
   const send = (m) => TD.send(JSON.stringify(m));
-  // in.mm straight to the socket (WebHost's TD.move): no object or JSON per pointer event.
-  const sendAt = typeof TD.move === 'function' ? (x, y) => TD.move(2, x, y, false) : (x, y) => send({ t: 'in.mm', x, y });
+  // in.mm straight to the socket (WebHost's TD.move; TD.moveCh for an extra screen ch): no object or JSON per pointer event.
+  const sendAt = (ch, x, y) => {
+    if (!ch && typeof TD.move === 'function') TD.move(2, x, y, false);
+    else if (ch && typeof TD.moveCh === 'function') TD.moveCh(2, x, y, false, ch);
+    else send(ch ? { t: 'in.mm', x, y, ch } : { t: 'in.mm', x, y });
+  };
+  // A message to one screen of the computer: ch 0 is the shared screen there always was, an extra
+  // monitor (shared/screen-ch.js) is ch 1…3 and carries ch on every message it sends.
+  const sendOn = (ch, m) => send(ch ? { ...m, ch } : m);
+  const chOf = (m) => (m && Number.isInteger(m.ch) && m.ch > 0 && m.ch <= 3 ? m.ch : 0);
   const B = { LEFT: 0, RIGHT: 1, MIDDLE: 2 };
 
   let pc = null;
@@ -64,7 +75,15 @@
   let detailTimer = null;
   let detailRevision = 0;
   let detailHeight = 0;
-  const supportsViewGestures = () => !!detail || (touchpadZoom && touchMode === 'pad');
+  // Extra monitors of the computer (shared/screen-ch.js), each its own stream and <video>. With any extra
+  // shown the viewer lays the screens out: stacked in portrait, side by side in landscape.
+  const extras = new Map(); // ch -> { ch, state, info, pc, session, pending, stream, video }
+  let mainState = null; // stream 0's screen.state (its display, for the order of the screens)
+  const extraUi = { bar: null, labels: new Map() };
+  let activeCh = 0; // the screen the touchpad/pointer drives now
+  let viewMode = 'both'; // 'both' | a ch shown alone
+  let paneBoxes = new Map(); // ch -> { x, y, w, h }: where each screen is drawn now
+  const supportsViewGestures = () => !extras.size && (!!detail || (touchpadZoom && touchMode === 'pad'));
 
   function cancelDetail() {
     clearTimeout(detailTimer);
@@ -122,12 +141,26 @@
     }, 400);
   }
 
-  function fitRect() {
-    const vw = video.videoWidth, vh = video.videoHeight;
+  function videoOf(ch) { return ch === 0 ? video : (extras.get(ch) || {}).video || null; }
+  function boxOf(ch) {
+    if (extras.size) return paneBoxes.get(ch) || null;
+    return ch === 0 ? { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } : null;
+  }
+  function fitRect(ch = 0) {
+    const v = videoOf(ch);
+    const b = boxOf(ch);
+    if (!v || !b) return null;
+    const vw = v.videoWidth, vh = v.videoHeight;
+    if (!vw || !vh || b.w <= 0 || b.h <= 0) return null;
+    const k = Math.min(b.w / vw, b.h / vh);
+    return { x: b.x + (b.w - vw * k) / 2, y: b.y + (b.h - vh * k) / 2, w: vw * k, h: vh * k };
+  }
+  function drawnFor(ch) {
+    const r = fitRect(ch);
+    if (!r) return null;
+    if (ch !== 0 || extras.size || zoom <= 1) return r;
     const W = window.innerWidth, H = window.innerHeight;
-    if (!vw || !vh || W <= 0 || H <= 0) return null;
-    const k = Math.min(W / vw, H / vh);
-    return { x: (W - vw * k) / 2, y: (H - vh * k) / 2, w: vw * k, h: vh * k };
+    return { x: (W - r.w * zoom) / 2 + panX, y: (H - r.h * zoom) / 2 + panY, w: r.w * zoom, h: r.h * zoom };
   }
   function resetLocalZoom() {
     if (zoom === 1) return;
@@ -139,18 +172,232 @@
   }
 
   function applyViewport() {
-    const r = zoom > 1 ? fitRect() : null;
+    const r = zoom > 1 ? fitRect(0) : null;
     const dx = r ? Math.max(0, (r.w * zoom - window.innerWidth) / 2) : 0;
     const dy = r ? Math.max(0, (r.h * zoom - window.innerHeight) / 2) : 0;
     panX = Math.max(-dx, Math.min(dx, panX));
     panY = Math.max(-dy, Math.min(dy, panY));
     video.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
   }
-  window.addEventListener('resize', () => { if (viewGestures) cancelViewTouch(); applyViewport(); scheduleDetail(); });
+  window.addEventListener('resize', () => { if (viewGestures) cancelViewTouch(); if (extras.size) layoutPanes(); applyViewport(); scheduleDetail(); });
 
   function setOverlay(t) {
     overlay.textContent = t || '';
     overlay.classList.toggle('hidden', !t);
+  }
+
+  // ---- several screens of the computer (shared/screen-ch.js: extras ch 1…3) ----
+  // The panes are in the computer's own arrangement (screen.state display x, y) when it said it; else
+  // stream 0 first, then the channels. Portrait stacks them, landscape puts them side by side.
+  function orderedChannels() {
+    const chs = [0, ...[...extras.keys()].sort((a, b) => a - b)];
+    const pos = (ch) => {
+      const st = ch === 0 ? mainState : (extras.get(ch) || {}).state;
+      const d = st && st.display;
+      return d && Number.isFinite(d.x) && Number.isFinite(d.y) ? d : null;
+    };
+    if (chs.some((ch) => pos(ch))) {
+      chs.sort((a, b) => {
+        const pa = pos(a), pb = pos(b);
+        if (!pa || !pb) return a - b;
+        return (pa.x - pb.x) || (pa.y - pb.y) || (a - b);
+      });
+    }
+    return chs;
+  }
+  function ensureControls() {
+    if (extraUi.bar) return extraUi.bar;
+    const bar = document.createElement('div');
+    bar.id = 'td-screens';
+    const stop = (e) => e.stopPropagation();
+    for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel', 'click']) bar.addEventListener(ev, stop, { passive: ev !== 'wheel' });
+    document.body.appendChild(bar);
+    extraUi.bar = bar;
+    return bar;
+  }
+  function updateControls() {
+    if (!extraUi.bar && !extras.size) return;
+    const bar = ensureControls();
+    if (!extras.size) { bar.style.display = 'none'; return; }
+    bar.style.display = '';
+    bar.textContent = '';
+    const mk = (mode, label) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'td-scr-btn' + (viewMode === mode ? ' on' : '');
+      b.textContent = label;
+      b.addEventListener('click', (e) => { e.stopPropagation(); setViewMode(mode); });
+      bar.appendChild(b);
+    };
+    mk('both', t('All'));
+    orderedChannels().forEach((ch, i) => mk(ch, String(i + 1)));
+  }
+  function placeLabel(ch, box, n) {
+    let el = extraUi.labels.get(ch);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'td-scr-tag';
+      document.body.appendChild(el);
+      extraUi.labels.set(ch, el);
+    }
+    el.textContent = String(n);
+    el.style.display = '';
+    el.style.left = (box.x + 8) + 'px';
+    el.style.top = (box.y + 8) + 'px';
+    if (el.classList) el.classList.toggle('on', ch === activeCh);
+  }
+  function hideLabel(ch) { const el = extraUi.labels.get(ch); if (el) el.style.display = 'none'; }
+  function markActive() {
+    for (const ch of [0, ...extras.keys()]) {
+      const v = videoOf(ch);
+      if (v && v.classList) v.classList.toggle('td-on', extras.size > 0 && ch === activeCh && paneBoxes.has(ch));
+      const lab = extraUi.labels.get(ch);
+      if (lab && lab.classList) lab.classList.toggle('on', ch === activeCh);
+    }
+  }
+  function layoutPanes() {
+    if (!extras.size) {
+      paneBoxes = new Map();
+      for (const el of extraUi.labels.values()) el.style.display = 'none';
+      if (extraUi.bar) extraUi.bar.style.display = 'none';
+      video.style.left = ''; video.style.top = ''; video.style.width = ''; video.style.height = ''; video.style.display = '';
+      if (video.classList) video.classList.remove('td-on');
+      viewMode = 'both';
+      activeCh = 0;
+      viewGestures = !!pc && supportsViewGestures();
+      return;
+    }
+    const live = orderedChannels();
+    if (viewMode !== 'both' && !live.includes(viewMode)) viewMode = 'both';
+    if (!live.includes(activeCh)) activeCh = live[0] || 0;
+    if (zoom !== 1 || panX || panY) {
+      cancelInput();
+      zoom = 1; panX = panY = 0;
+      video.style.transform = '';
+    }
+    const shown = viewMode === 'both' ? live : [viewMode];
+    const W = Math.max(0, window.innerWidth), H = Math.max(0, window.innerHeight);
+    const gap = 2, n = shown.length;
+    const portrait = H >= W;
+    const eachW = portrait ? W : Math.max(0, (W - gap * (n - 1)) / n);
+    const eachH = portrait ? Math.max(0, (H - gap * (n - 1)) / n) : H;
+    const boxes = new Map();
+    shown.forEach((ch, i) => {
+      const box = { x: portrait ? 0 : i * (eachW + gap), y: portrait ? i * (eachH + gap) : 0, w: eachW, h: eachH };
+      boxes.set(ch, box);
+      const v = videoOf(ch);
+      if (v && v.style) {
+        v.style.position = 'fixed';
+        v.style.left = box.x + 'px'; v.style.top = box.y + 'px';
+        v.style.width = box.w + 'px'; v.style.height = box.h + 'px';
+        v.style.display = '';
+        v.style.objectFit = 'contain';
+      }
+      placeLabel(ch, box, i + 1);
+    });
+    paneBoxes = boxes;
+    for (const [ch, ex] of extras) {
+      if (!boxes.has(ch)) {
+        if (ex.video && ex.video.style) ex.video.style.display = 'none';
+        hideLabel(ch);
+      }
+    }
+    video.style.display = boxes.has(0) ? '' : 'none';
+    viewGestures = !!pc && supportsViewGestures();
+    markActive();
+    updateControls();
+    hidePointerCue();
+  }
+  function hitChannel(x, y) {
+    if (!extras.size) return 0;
+    for (const [ch, b] of paneBoxes) {
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return ch;
+    }
+    return paneBoxes.has(activeCh) ? activeCh : (paneBoxes.keys().next().value || 0);
+  }
+  function setActive(ch) {
+    if (ch === activeCh) return;
+    activeCh = ch;
+    markActive();
+    hidePointerCue();
+  }
+  function setViewMode(mode) {
+    viewMode = mode;
+    if (mode !== 'both') activeCh = mode;
+    layoutPanes();
+  }
+  // A message to or from an extra screen (ch 1…3): each has its own peer connection and <video>.
+  function ensureExtra(ch) {
+    let ex = extras.get(ch);
+    if (ex) return ex;
+    const v = document.createElement('video');
+    v.autoplay = true;
+    v.muted = true;
+    v.playsInline = true;
+    v.className = 'td-extra';
+    if (typeof v.setAttribute === 'function') {
+      v.setAttribute('playsinline', '');
+      v.setAttribute('disablepictureinpicture', '');
+      v.setAttribute('poster', 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
+    }
+    document.body.appendChild(v);
+    ex = { ch, state: null, info: null, pc: null, session: null, pending: null, stream: null, video: v };
+    extras.set(ch, ex);
+    layoutPanes();
+    return ex;
+  }
+  function closeExtra(ch) {
+    const ex = extras.get(ch);
+    if (!ex) return;
+    extras.delete(ch);
+    if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
+    try { ex.video.srcObject = null; } catch (_) {}
+    if (ex.video.parentNode) ex.video.parentNode.removeChild(ex.video);
+    const lab = extraUi.labels.get(ch);
+    if (lab) { if (lab.parentNode) lab.parentNode.removeChild(lab); extraUi.labels.delete(ch); }
+    if (activeCh === ch) activeCh = 0;
+    if (viewMode === ch) viewMode = 'both';
+    layoutPanes();
+  }
+  function closeExtras() {
+    for (const ch of [...extras.keys()]) {
+      const ex = extras.get(ch);
+      if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
+      try { ex.video.srcObject = null; } catch (_) {}
+      if (ex.video.parentNode) ex.video.parentNode.removeChild(ex.video);
+      extras.delete(ch);
+      const lab = extraUi.labels.get(ch);
+      if (lab) { if (lab.parentNode) lab.parentNode.removeChild(lab); extraUi.labels.delete(ch); }
+    }
+    activeCh = 0;
+    viewMode = 'both';
+    layoutPanes();
+  }
+  function extraRecv(ch, msg) {
+    switch (msg.t) {
+      case 'screen.state': {
+        if (!msg.on) { if (extras.has(ch)) closeExtra(ch); return; }
+        const ex = ensureExtra(ch);
+        ex.state = msg;
+        layoutPanes();
+        break;
+      }
+      case 'stream.info': {
+        const ex = ensureExtra(ch);
+        ex.info = msg;
+        break;
+      }
+      case 'rtc.offer': onExtraOffer(ch, msg); break;
+      case 'rtc.ice': {
+        const ex = extras.get(ch);
+        if (!ex || !ex.pc || msg.session !== ex.session || !msg.candidate) break;
+        if (ex.pending) ex.pending.push(msg.candidate);
+        else ex.pc.addIceCandidate(msg.candidate).catch(() => {});
+        break;
+      }
+      case 'stream.stop': closeExtra(ch); break;
+      default: break;
+    }
   }
 
   // steady: no hints, and the answer leaves out the playout-delay extension, so the computer's
@@ -305,28 +552,69 @@
       for (const c of queue) await my.addIceCandidate(c).catch(() => {});
       if (my !== pc) return;
       pending = null;
-      if (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities) {
-        const caps = RTCRtpReceiver.getCapabilities('video');
-        if (caps && Array.isArray(caps.codecs)) {
-          const h264 = caps.codecs.filter((c) => c.mimeType && c.mimeType.toLowerCase() === 'video/h264');
-          const rest = caps.codecs.filter((c) => !c.mimeType || c.mimeType.toLowerCase() !== 'video/h264');
-          if (h264.length) {
-            const trs = my.getTransceivers ? my.getTransceivers() : [];
-            for (let i = 0; i < trs.length; i++) {
-              const tr = trs[i];
-              if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video' && typeof tr.setCodecPreferences === 'function') {
-                try { tr.setCodecPreferences(h264.concat(rest)); } catch (_) {}
-              }
-            }
-          }
-        }
-      }
+      preferH264(my);
       await my.setLocalDescription(await my.createAnswer());
       if (my !== pc) return;
       send({ t: 'rtc.answer', session: msg.session, sdp: my.localDescription.sdp });
     } catch (err) {
       console.log(`viewer offer failed: ${err.message}`);
       if (my === pc) setOverlay(t('Couldn’t start the video: {error}', { error: err.message }));
+    }
+  }
+
+  function preferH264(my) {
+    if (typeof RTCRtpReceiver === 'undefined' || !RTCRtpReceiver.getCapabilities) return;
+    const caps = RTCRtpReceiver.getCapabilities('video');
+    if (!caps || !Array.isArray(caps.codecs)) return;
+    const h264 = caps.codecs.filter((c) => c.mimeType && c.mimeType.toLowerCase() === 'video/h264');
+    const rest = caps.codecs.filter((c) => !c.mimeType || c.mimeType.toLowerCase() !== 'video/h264');
+    if (!h264.length) return;
+    const trs = my.getTransceivers ? my.getTransceivers() : [];
+    for (let i = 0; i < trs.length; i++) {
+      const tr = trs[i];
+      if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video' && typeof tr.setCodecPreferences === 'function') {
+        try { tr.setCodecPreferences(h264.concat(rest)); } catch (_) {}
+      }
+    }
+  }
+
+  // Another monitor of the computer (ch 1…3): its own peer connection and <video>, with no sound
+  // (the sound goes with stream 0) and no zoom, stats or doctor (those are stream 0's).
+  async function onExtraOffer(ch, msg) {
+    const ex = ensureExtra(ch);
+    if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
+    ex.pending = [];
+    ex.session = msg.session;
+    ex.stream = null;
+    try { ex.video.srcObject = null; } catch (_) {}
+    const my = (ex.pc = new RTCPeerConnection(msg.ice || { iceServers: [] }));
+    my.ontrack = (e) => {
+      if (my !== ex.pc) return;
+      if (e.track.kind !== 'video') return;
+      if ('jitterBufferTarget' in e.receiver) { try { e.receiver.jitterBufferTarget = pacing === 'fast' ? 0 : pacing === 'steady' ? null : 16; } catch (_) {} }
+      const stream = new MediaStream([e.track]);
+      ex.stream = stream;
+      ex.video.srcObject = stream;
+      ex.video.play().catch(() => {});
+    };
+    my.onicecandidate = (e) => {
+      if (e.candidate && my === ex.pc) send({ t: 'rtc.ice', session: msg.session, candidate: e.candidate.toJSON(), ch });
+    };
+    my.onconnectionstatechange = () => {
+      if (my !== ex.pc) return;
+      if (my.connectionState !== 'connected') hidePointerCue();
+    };
+    try {
+      await my.setRemoteDescription({ type: 'offer', sdp: steadySdp(msg.sdp) });
+      for (const c of ex.pending) await my.addIceCandidate(c).catch(() => {});
+      if (my !== ex.pc) return;
+      ex.pending = null;
+      preferH264(my);
+      await my.setLocalDescription(await my.createAnswer());
+      if (my !== ex.pc) return;
+      send({ t: 'rtc.answer', session: msg.session, sdp: my.localDescription.sdp, ch });
+    } catch (err) {
+      console.log(`viewer extra offer failed: ${err.message}`);
     }
   }
 
@@ -350,6 +638,12 @@
   });
 
   window.tdRecv = (msg) => {
+    const mch = chOf(msg);
+    if (mch) {
+      if (msg.t !== 'rtc.ice') console.log(`viewer[${mch}] <- ${msg.t}${msg.session != null ? ` #${msg.session}` : ''}`);
+      extraRecv(mch, msg);
+      return;
+    }
     if (msg.t !== 'rtc.ice') console.log(`viewer <- ${msg.t}${msg.session != null ? ` #${msg.session}` : ''}`);
     switch (msg.t) {
       case 'viewer.probe':
@@ -383,12 +677,14 @@
         if (!inputAllowsCue) hidePointerCue();
         break;
       case 'screen.state': {
+        mainState = msg;
         const wasDirect = real();
         if ('touch' in msg) realTouch = msg.touch === true;
         shareAllowsCue = msg.on === true;
         if (!shareAllowsCue) hidePointerCue();
         if (viewGestures && !wasDirect && real()) resetLocalZoom();
-        if (msg.on === false) reportVideo(false);
+        if (msg.on === false) { reportVideo(false); if (extras.size) closeExtras(); }
+        else if (extras.size) layoutPanes(); // its display (x, y) may have changed the order of the screens
         if (!pc) setOverlay(msg.on ? t('Waiting for {name}…', { name })
           : t('{name} isn’t sharing its screen. Start it with the button below.', { name }));
         break;
@@ -428,14 +724,11 @@
 
   // ---- input ----
 
-  function drawn() {
-    const r = fitRect();
-    if (!r) return null;
-    const W = window.innerWidth, H = window.innerHeight;
-    return { x: (W - r.w * zoom) / 2 + panX, y: (H - r.h * zoom) / 2 + panY, w: r.w * zoom, h: r.h * zoom };
+  function drawn(ch = activeCh) {
+    return drawnFor(ch);
   }
-  function norm(cx, cy, clamp) {
-    const r = drawn();
+  function norm(cx, cy, clamp, ch = activeCh) {
+    const r = drawnFor(ch);
     if (!r) return null;
     let x = (cx - r.x) / r.w, y = (cy - r.y) / r.h;
     if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
@@ -446,15 +739,15 @@
 
   // One finger controls the PC, two scroll or pinch, three pan locally.
   // Other viewers retain two-finger scrolling.
-  const touches = new Map(); // pointerId -> {x, y}
-  let one = null; // {start, at, moved, dragging, timer, right}
-  let two = null; // {x, y} average of the two fingers
+  const touches = new Map(); // pointerId -> {x, y, ch}
+  let one = null; // {ch, start, at, moved, dragging, timer, right}
+  let two = null; // {ch, x, y} average of the two fingers
   const SLOP = 10;
   let gesture = null;
   function cancelFinger() {
     if (one) {
       clearTimeout(one.timer);
-      if (one.dragging) send({ t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
+      if (one.dragging) sendOn(one.ch || 0, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
     }
     one = null; two = null;
   }
@@ -531,9 +824,10 @@
   }
   function followCursor() {
     if (!viewGestures) return;
-    const r = drawn();
+    const r = drawn(activeCh);
     if (!r || (r.w <= window.innerWidth && r.h <= window.innerHeight)) return;
-    const x = r.x + cur.x * r.w, y = r.y + cur.y * r.h;
+    const c0 = cursorOf(activeCh);
+    const x = r.x + c0.x * r.w, y = r.y + c0.y * r.h;
     const margin = 32;
     if (x < margin) panX += margin - x;
     else if (x > window.innerWidth - margin) panX += window.innerWidth - margin - x;
@@ -545,15 +839,19 @@
   // Real touch (Direct, the computer takes in.tc): every finger as a finger on its touch screen, so
   // a swipe scrolls, a pinch zooms, as the computer's own touch screen does. Moves go once a frame.
   const slots = new Map(); // pointerId -> {id 0–9, x, y}
+  let slotsCh = 0; // the screen the fingers in slots are on
   let tcQueued = false;
   function tcSend() {
     tcQueued = false;
-    send({ t: 'in.tc', p: [...slots.values()].map((s) => [s.id, s.x, s.y]) });
+    sendOn(slotsCh, { t: 'in.tc', p: [...slots.values()].map((s) => [s.id, s.x, s.y]) });
+    if (!slots.size) slotsCh = 0;
   }
-  function tcDown(e) {
+  function tcDown(e, ch) {
     if (slots.size >= 10) return;
-    const p = norm(e.clientX, e.clientY, false);
+    if (slots.size && ch !== slotsCh) return; // fingers already on another screen
+    const p = norm(e.clientX, e.clientY, false, ch);
     if (!p) return;
+    slotsCh = ch;
     let id = 0;
     while ([...slots.values()].some((s) => s.id === id)) id++;
     slots.set(e.pointerId, { id, ...p });
@@ -562,7 +860,7 @@
   function tcMove(e) {
     const s = slots.get(e.pointerId);
     if (!s) return;
-    const p = norm(e.clientX, e.clientY, true);
+    const p = norm(e.clientX, e.clientY, true, slotsCh);
     if (!p) return;
     s.x = p.x; s.y = p.y;
     if (!tcQueued) { tcQueued = true; requestAnimationFrame(tcSend); }
@@ -576,62 +874,66 @@
   function fingerDown(e) {
     cancelDetail();
     if (penNear || performance.now() - Math.max(penAway, penAt) < PALM_MS) return; // the hand holding the pen
-    if (real()) return tcDown(e);
-    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const ch = hitChannel(e.clientX, e.clientY);
+    if (!touches.size) setActive(ch);
+    if (real()) return tcDown(e, ch);
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY, ch });
     if (viewGestures && (touches.size > 1 || gesture)) { beginGesture(); return; }
-    if (touchMode === 'pad') return padDown(e);
+    if (touchMode === 'pad') return padDown(e, ch);
     if (touches.size === 1) {
-      const p = norm(e.clientX, e.clientY, false);
+      const p = norm(e.clientX, e.clientY, false, ch);
       if (!p) return;
-      one = { sx: e.clientX, sy: e.clientY, p, moved: false, dragging: false, right: false };
-      sendAt(p.x, p.y);
+      one = { id: e.pointerId, ch, sx: e.clientX, sy: e.clientY, p, moved: false, dragging: false, right: false };
+      sendAt(ch, p.x, p.y);
       one.timer = setTimeout(() => { // held still: a right click
         if (!one || one.moved) return;
         one.right = true;
-        send({ t: 'in.md', x: one.p.x, y: one.p.y, b: B.RIGHT });
-        send({ t: 'in.mu', x: one.p.x, y: one.p.y, b: B.RIGHT });
+        sendOn(one.ch, { t: 'in.md', x: one.p.x, y: one.p.y, b: B.RIGHT });
+        sendOn(one.ch, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.RIGHT });
         TD.haptic();
       }, 550);
     } else if (touches.size === 2) {
       if (one) {
         clearTimeout(one.timer);
-        if (one.dragging) send({ t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
+        if (one.dragging) sendOn(one.ch, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
         one = null;
       }
       const [a, b] = [...touches.values()];
-      two = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      two = a.ch === b.ch ? { ch: a.ch, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : null;
     }
   }
 
   function fingerMove(e) {
     if (slots.size) return tcMove(e);
     if (!touches.has(e.pointerId)) return;
-    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const t = touches.get(e.pointerId);
+    t.x = e.clientX; t.y = e.clientY;
     if (viewGestures && gesture) return moveGesture(e);
     if (two && touches.size >= 2) {
       const [a, b] = [...touches.values()];
       const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const dx = (two.x - c.x) * 2, dy = (two.y - c.y) * 2;
       if (Math.abs(dx) + Math.abs(dy) >= 1) {
-        send({ t: 'in.wh', dx, dy });
-        two = c;
+        sendOn(two.ch || 0, { t: 'in.wh', dx, dy });
+        two = { ch: two.ch, x: c.x, y: c.y };
       }
       return;
     }
     if (!one) return;
     if (touchMode === 'pad') return padMove(e);
-    const p = norm(e.clientX, e.clientY, true);
+    if (one.id !== undefined && e.pointerId !== one.id) return;
+    const p = norm(e.clientX, e.clientY, true, one.ch);
     if (!p) return;
     if (!one.moved && Math.hypot(e.clientX - one.sx, e.clientY - one.sy) > SLOP) {
       one.moved = true;
       clearTimeout(one.timer);
       if (!one.right) {
         one.dragging = true;
-        send({ t: 'in.md', x: one.p.x, y: one.p.y, b: B.LEFT });
+        sendOn(one.ch, { t: 'in.md', x: one.p.x, y: one.p.y, b: B.LEFT });
       }
     }
     one.p = p;
-    if (one.moved) sendAt(p.x, p.y);
+    if (one.moved) sendAt(one.ch, p.x, p.y);
   }
 
   function fingerUp(e) {
@@ -646,18 +948,24 @@
     if (touches.size === 0) { two = null; scheduleDetail(); }
     if (!one) return;
     if (touchMode === 'pad') return padUp(e);
+    if (one.id !== undefined && e.pointerId !== one.id) return;
     clearTimeout(one.timer);
-    if (one.dragging) send({ t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
+    if (one.dragging) sendOn(one.ch, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
     else if (!one.right && !one.moved) {
-      send({ t: 'in.md', x: one.p.x, y: one.p.y, b: B.LEFT });
-      send({ t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
+      sendOn(one.ch, { t: 'in.md', x: one.p.x, y: one.p.y, b: B.LEFT });
+      sendOn(one.ch, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
     }
     one = null;
   }
 
   // Touchpad: the pointer moves by how far the finger slides (faster flicks go further).
-  // cur is the pointer, normalized like in.mm.
-  const cur = { x: 0.5, y: 0.5 };
+  // Each screen has its own pointer, normalized like in.mm.
+  const cursors = new Map();
+  function cursorOf(ch) {
+    let c = cursors.get(ch);
+    if (!c) cursors.set(ch, c = { x: 0.5, y: 0.5 });
+    return c;
+  }
   let cueFrame = null, cueTimer = null;
   let inputAllowsCue = false, shareAllowsCue = false;
 
@@ -669,33 +977,37 @@
   }
 
   function previewPointer() {
+    const ch = activeCh;
+    const v = videoOf(ch);
     if (!pointerCue || !inputAllowsCue || !shareAllowsCue || document.hidden ||
-        !pc || pc.connectionState !== 'connected' || !video.srcObject ||
-        video.paused || video.readyState < video.HAVE_CURRENT_DATA) return;
+        !pc || pc.connectionState !== 'connected' || !v || !v.srcObject ||
+        v.paused || v.readyState < (v.HAVE_CURRENT_DATA || 2)) return;
     clearTimeout(cueTimer);
     cueTimer = setTimeout(hidePointerCue, 160);
     if (cueFrame !== null) return;
     cueFrame = requestAnimationFrame(() => {
       cueFrame = null;
-      const r = drawn();
+      const r = drawn(ch);
       if (!r) return hidePointerCue();
-      pointerCue.style.transform = `translate(${r.x + cur.x * r.w}px, ${r.y + cur.y * r.h}px)`;
+      const c = cursorOf(ch);
+      pointerCue.style.transform = `translate(${r.x + c.x * r.w}px, ${r.y + c.y * r.h}px)`;
       pointerCue.hidden = false;
     });
   }
 
-  function padDown(e) {
+  function padDown(e, ch) {
     if (touches.size === 1) {
       const zoomed = touchpadZoom && zoom > 1;
-      const r = zoomed ? drawn() : null;
+      const r = zoomed ? drawn(ch) : null;
+      const cur = cursorOf(ch);
       const x = e.clientX, y = e.clientY;
       let reposition = null;
       if (r) {
         const cursorX = r.x + cur.x * r.w, cursorY = r.y + cur.y * r.h;
         // After a manual pan, keep the chosen view if the old pointer is offscreen.
-        if (cursorX < 0 || cursorX > window.innerWidth || cursorY < 0 || cursorY > window.innerHeight) reposition = norm(x, y, true);
+        if (cursorX < 0 || cursorX > window.innerWidth || cursorY < 0 || cursorY > window.innerHeight) reposition = norm(x, y, true, ch);
       } else followCursor();
-      one = { id: e.pointerId, sx: x, sy: y, lx: x, ly: y, t0: performance.now(), moved: false, right: false, held: false, reposition };
+      one = { ch, id: e.pointerId, sx: x, sy: y, lx: x, ly: y, t0: performance.now(), moved: false, right: false, held: false, reposition };
       one.timer = setTimeout(() => {
         if (!one || one.moved) return;
         if (zoomed) one.held = true;
@@ -706,24 +1018,27 @@
       hidePointerCue();
       cancelFinger();
       const [a, b] = [...touches.values()];
-      two = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      two = a.ch === b.ch ? { ch: a.ch, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : null;
     }
   }
   function placePadPointer() {
     if (!one.reposition) return;
-    Object.assign(cur, one.reposition);
+    Object.assign(cursorOf(one.ch), one.reposition);
     one.reposition = null;
   }
   function padRightClick() {
     one.right = true;
     placePadPointer();
-    send({ t: 'in.md', x: cur.x, y: cur.y, b: B.RIGHT });
-    send({ t: 'in.mu', x: cur.x, y: cur.y, b: B.RIGHT });
+    const c = cursorOf(one.ch);
+    sendOn(one.ch, { t: 'in.md', x: c.x, y: c.y, b: B.RIGHT });
+    sendOn(one.ch, { t: 'in.mu', x: c.x, y: c.y, b: B.RIGHT });
   }
   function padMove(e) {
     if (e.pointerId !== one.id) return;
-    const r = drawn();
+    const ch = one.ch;
+    const r = drawn(ch);
     if (!r) return;
+    const cur = cursorOf(ch);
     if (!one.moved) {
       if (Math.hypot(e.clientX - one.sx, e.clientY - one.sy) <= SLOP) return;
       one.moved = true;
@@ -732,7 +1047,7 @@
       if (one.held) {
         one.dragging = true;
         one.p = cur;
-        send({ t: 'in.md', x: cur.x, y: cur.y, b: B.LEFT });
+        sendOn(ch, { t: 'in.md', x: cur.x, y: cur.y, b: B.LEFT });
       }
       one.lx = one.sx; // the slide counts from where the finger came down
       one.ly = one.sy;
@@ -744,7 +1059,7 @@
     cur.x = Math.min(1, Math.max(0, cur.x + (dx * g) / r.w));
     cur.y = Math.min(1, Math.max(0, cur.y + (dy * g) / r.h));
     followCursor();
-    sendAt(cur.x, cur.y);
+    sendAt(ch, cur.x, cur.y);
     previewPointer();
   }
   function padUp(e) {
@@ -755,8 +1070,9 @@
     if (one.held) padRightClick();
     else if (tapClick && !one.moved && !one.right && performance.now() - one.t0 < 300) {
       placePadPointer();
-      send({ t: 'in.md', x: cur.x, y: cur.y, b: B.LEFT });
-      send({ t: 'in.mu', x: cur.x, y: cur.y, b: B.LEFT });
+      const c = cursorOf(one.ch);
+      sendOn(one.ch, { t: 'in.md', x: c.x, y: c.y, b: B.LEFT });
+      sendOn(one.ch, { t: 'in.mu', x: c.x, y: c.y, b: B.LEFT });
     }
     one = null;
   }
@@ -823,30 +1139,32 @@
   }
   function penSend(t, e, b) {
     penPace.flush(); // a down, up or hover after the stroke's samples, never before
-    const p = norm(e.clientX, e.clientY, penHeld.size > 0 || t !== 'in.mm');
+    const ch = hitChannel(e.clientX, e.clientY);
+    const p = norm(e.clientX, e.clientY, penHeld.size > 0 || t !== 'in.mm', ch);
     if (!p) return penOut(); // hovering outside the picture
-    penLast = { x: p.x, y: p.y, pen: penState(e) };
+    penLast = { ch, x: p.x, y: p.y, pen: penState(e) };
     ink.at(e, penLast.pen);
-    send(b === undefined ? { t, x: p.x, y: p.y, pen: penLast.pen } : { t, x: p.x, y: p.y, b, pen: penLast.pen });
+    sendOn(ch, b === undefined ? { t, x: p.x, y: p.y, pen: penLast.pen } : { t, x: p.x, y: p.y, b, pen: penLast.pen });
   }
   // A stroke's samples since the last event (120–240 a second) in one in.mm: the last one as x, y
   // and pen, those before it in `pts` [[x, y, p, tx, ty], …] (P.penPoints; a computer that doesn't
   // know `pts` takes the last). One message instead of several keeps up on a busy link.
   function penSendAll(list) {
     penPace.flush();
+    const ch = hitChannel(list[0].clientX, list[0].clientY);
     const pts = [];
     let last = null;
     for (const e of list) {
-      const p = norm(e.clientX, e.clientY, true);
+      const p = norm(e.clientX, e.clientY, true, ch);
       if (!p) continue;
       const st = penState(e);
       ink.at(e, st);
       if (last) pts.push([last.x, last.y, last.pen.p, last.pen.tx, last.pen.ty]);
-      last = { x: p.x, y: p.y, pen: st };
+      last = { ch, x: p.x, y: p.y, pen: st };
     }
     if (!last) return;
     penLast = last;
-    send(pts.length ? { t: 'in.mm', x: last.x, y: last.y, pen: last.pen, pts } : { t: 'in.mm', x: last.x, y: last.y, pen: last.pen });
+    sendOn(ch, pts.length ? { t: 'in.mm', x: last.x, y: last.y, pen: last.pen, pts } : { t: 'in.mm', x: last.x, y: last.y, pen: last.pen });
   }
 
   // Precise writing (Fast writing off, the default): every sample its own in.mm, sent as far apart
@@ -882,13 +1200,14 @@
     };
   })();
   function penSendEach(list) {
+    const ch = hitChannel(list[0].clientX, list[0].clientY);
     for (const e of list) {
-      const p = norm(e.clientX, e.clientY, true);
+      const p = norm(e.clientX, e.clientY, true, ch);
       if (!p) continue;
       const st = penState(e);
       ink.at(e, st);
-      penLast = { x: p.x, y: p.y, pen: st };
-      penPace.add({ t: 'in.mm', x: p.x, y: p.y, pen: st }, e.timeStamp);
+      penLast = { ch, x: p.x, y: p.y, pen: st };
+      penPace.add(ch ? { t: 'in.mm', x: p.x, y: p.y, pen: st, ch } : { t: 'in.mm', x: p.x, y: p.y, pen: st }, e.timeStamp);
     }
   }
 
@@ -942,10 +1261,11 @@
     penPace.flush();
     ink.at(null, { c: false });
     if (penLast && !penLast.pen.out) {
-      for (const b of penHeld) send({ t: 'in.mu', x: penLast.x, y: penLast.y, b, pen: { ...penLast.pen, c: false, p: 0 } });
+      const ch = penLast.ch || 0;
+      for (const b of penHeld) sendOn(ch, { t: 'in.mu', x: penLast.x, y: penLast.y, b, pen: { ...penLast.pen, c: false, p: 0 } });
       penHeld.clear();
       penLast.pen = { ...penLast.pen, c: false, p: 0, bar: false, out: true };
-      send({ t: 'in.mm', x: penLast.x, y: penLast.y, pen: penLast.pen });
+      sendOn(ch, { t: 'in.mm', x: penLast.x, y: penLast.y, pen: penLast.pen });
     }
     penLast = null;
   }
@@ -982,48 +1302,56 @@
 
   // A mouse (or trackpad) on the phone: as on a computer.
   const BUTTONS = { 0: B.LEFT, 1: B.MIDDLE, 2: B.RIGHT, 3: 3, 4: 4 };
-  const held = new Set();
+  const held = new Map(); // button -> the screen it went down on
   const keyHeld = new Set();
-  let mouseLast = { x: 0.5, y: 0.5 };
+  let mouseLast = { x: 0.5, y: 0.5, ch: 0 };
+  const onControls = (e) => !!(e && e.target && typeof e.target.closest === 'function' && e.target.closest('#td-screens'));
   function cancelInput() {
     cancelDetail();
     cancelViewTouch();
     if (slots.size) { slots.clear(); tcSend(); }
     if (penNear || penLast || penHeld.size) penLeave();
-    for (const b of held) send({ t: 'in.mu', ...mouseLast, b });
+    for (const [b, ch] of held) sendOn(ch || 0, { t: 'in.mu', x: mouseLast.x, y: mouseLast.y, b });
     held.clear();
     for (const code of keyHeld) send({ t: 'in.ku', code });
     keyHeld.clear();
   }
   window.addEventListener('pointerdown', (e) => {
+    if (onControls(e)) return;
     if (e.pointerType === 'pen' && penOn) return penDown(e);
     if (e.pointerType === 'touch') return fingerDown(e);
     e.preventDefault();
-    const p = norm(e.clientX, e.clientY, false);
+    const ch = hitChannel(e.clientX, e.clientY);
+    setActive(ch);
+    const p = norm(e.clientX, e.clientY, false, ch);
     const b = BUTTONS[e.button];
     if (!p || b === undefined) return;
-    mouseLast = p;
-    held.add(b);
-    send({ t: 'in.md', x: p.x, y: p.y, b });
+    mouseLast = { x: p.x, y: p.y, ch };
+    held.set(b, ch);
+    sendOn(ch, { t: 'in.md', x: p.x, y: p.y, b });
   });
   // pointerrawupdate comes as soon as the system has the sample, not once a frame (Chromium; Safari
   // has none): the pen goes from there, a frame sooner.
   const RAW = 'onpointerrawupdate' in window;
-  if (RAW) window.addEventListener('pointerrawupdate', (e) => { if (e.pointerType === 'pen' && penOn) penMove(e); });
+  if (RAW) window.addEventListener('pointerrawupdate', (e) => { if (!onControls(e) && e.pointerType === 'pen' && penOn) penMove(e); });
   window.addEventListener('pointermove', (e) => {
+    if (onControls(e)) return;
     if (e.pointerType === 'pen' && penOn) return RAW ? undefined : penMove(e);
     if (e.pointerType === 'touch') return fingerMove(e);
-    const p = norm(e.clientX, e.clientY, held.size > 0);
-    if (p) { mouseLast = p; sendAt(p.x, p.y); }
+    const ch = hitChannel(e.clientX, e.clientY);
+    const p = norm(e.clientX, e.clientY, held.size > 0, ch);
+    if (p) { mouseLast = { x: p.x, y: p.y, ch }; sendAt(ch, p.x, p.y); }
   });
   window.addEventListener('pointerup', (e) => {
+    if (onControls(e)) return;
     if (e.pointerType === 'pen' && penOn) return penUp(e);
     if (e.pointerType === 'touch') return fingerUp(e);
     const b = BUTTONS[e.button];
     if (!held.has(b)) return;
+    const ch = held.get(b) || 0;
     held.delete(b);
-    const p = norm(e.clientX, e.clientY, true);
-    if (p) send({ t: 'in.mu', x: p.x, y: p.y, b });
+    const p = norm(e.clientX, e.clientY, true, ch);
+    if (p) sendOn(ch, { t: 'in.mu', x: p.x, y: p.y, b });
   });
   window.addEventListener('pointercancel', (e) => {
     if (e.pointerType === 'pen') { if (penOn) penLeave(); }
@@ -1042,9 +1370,11 @@
   window.addEventListener('blur', () => { if (viewGestures) cancelInput(); });
   window.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('wheel', (e) => {
+    if (onControls(e)) return;
     e.preventDefault();
     const k = e.deltaMode === 1 ? 40 : 1;
-    send({ t: 'in.wh', dx: e.deltaX * k, dy: e.deltaY * k });
+    const ch = hitChannel(e.clientX, e.clientY);
+    sendOn(ch, { t: 'in.wh', dx: e.deltaX * k, dy: e.deltaY * k });
   }, { passive: false });
 
   // Keys: a hardware keyboard sends codes; the soft keyboard sends characters (mapped to keys).

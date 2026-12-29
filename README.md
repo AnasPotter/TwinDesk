@@ -12,6 +12,31 @@
   <sub>An open-source alternative to Microsoft Phone Link, KDE Connect, Intel Unison and Synergy, in one app.</sub>
 </p>
 
+> ### This fork: every PC monitor on your phone at once
+>
+> Based on upstream TwinDesk 3.6.5. On a Windows PC with two or more monitors, the Android phone viewer
+> now shows **all real monitors together** instead of only one — or lets you pick one to view alone:
+>
+> - **Portrait:** the monitors are stacked vertically, in the same arrangement as the PC's displays.
+> - **Landscape:** the monitors sit side by side.
+> - **Picker (`All | 1 | 2 …`):** a small pill at the bottom shows every screen, or one screen full size.
+>   Touching a pane drives that monitor (each pane has its own trackpad cursor); the keyboard works too.
+> - **Mirror / Extend still work:** Extend shows the single virtual monitor, Mirror brings all real
+>   monitors back. Extra streams carry no sound (sound stays on the main stream).
+> - **How it works:** the phone viewer sends `screen.policy` with `multi: true, all: true`. The Windows PC
+>   keeps the main monitor on stream 0 and puts every other real monitor on its own extra stream
+>   (`ch 1…3`, so up to 4 monitors). Each stream has its own WebRTC connection and input is tagged with
+>   its `ch` (see [`shared/pcscreen-all.js`](shared/pcscreen-all.js), [`shared/pcscreen-set.js`](shared/pcscreen-set.js),
+>   [`shared/screen-ch.js`](shared/screen-ch.js) and [`android/app/src/main/assets/web/viewer.js`](android/app/src/main/assets/web/viewer.js)).
+> - **Scope:** Windows standard app and Windows Multi-device are supported. Mac, Linux and iOS keep
+>   their existing single-stream behaviour (Mac already has its own display picker).
+> - **Build:** Windows app per `windows/` (3.6.5); Android APKs with
+>   `cd android && ./gradlew assembleStandardRelease assembleFullRelease` (standard and full).
+>   Locally built APKs are signed with the debug key: if you have the official TwinDesk app installed,
+>   uninstall it first, install the APK, then pair the phone with the PC again.
+> - **Tested:** shared tests (`shared/test/`), Windows unit tests (`windows/test/`) and Android unit
+>   tests, plus a real Windows PC with two monitors and a Galaxy S24 Ultra over Tailscale.
+
 <p align="center">
   <a href="https://www.twindesk.org/download/#android"><img src=".github/assets/buttons/get-android.png" width="210" alt="Get it for Android"></a>
   <a href="https://www.twindesk.org/download/#tv"><img src=".github/assets/buttons/get-androidtv.png" width="210" alt="Get it for Android TV"></a>

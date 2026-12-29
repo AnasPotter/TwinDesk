@@ -22,14 +22,16 @@ const UI_MODE = { off: 'none', mirror: 'mirror', extend: 'virtual' };
 
 class PcScreenSet extends EventEmitter {
   // hub: hub.js; make(scopedLink, extendFree) -> PcScreen; model() -> raw displays of this computer;
+  // realModel() (optional, Windows): only the real monitors (no virtual ones), for "all screens";
   // stopOnDrop() -> Share screen › Stop sharing when a device disconnects (off by default).
-  constructor({ hub, make, model, onChange = () => {}, stopOnDrop = () => false }) {
+  constructor({ hub, make, model, realModel = null, onChange = () => {}, stopOnDrop = () => false }) {
     super();
-    Object.assign(this, { hub, make, model, onChange, stopOnDrop });
+    Object.assign(this, { hub, make, model, realModel, onChange, stopOnDrop });
     this.byId = new Map(); // device id -> PcScreen
     this.all = [];
     this.table = {}; // { [deviceId]: choice } of shared/screen-mesh.js
     this.extras = new Map(); // device id -> Map(ch -> PcScreen): more screens to a device that takes them (shared/screen-ch.js)
+    this.auto = new Map(); // device id -> { busy, again, key, owned: Map(ch -> displayId) }: extras "all screens" made (shared/pcscreen-all.js)
     hub.on('peerAdded', (id) => this._ensure(id));
     hub.on('peerRemoved', (id) => this._gone(id));
     this.first = this._create(hub.scoped(null));
@@ -40,6 +42,11 @@ class PcScreenSet extends EventEmitter {
     const link = channel(raw, 0); // stream 0: what it always was; it doesn't hear an extra stream's messages
     const pc = this.make(link, () => this._extendFree(pc));
     pc.link = link;
+    const prev = pc.onChange;
+    pc.onChange = () => {
+      if (typeof prev === 'function') prev();
+      this._autoAllFor(pc);
+    };
     this.all.push(pc);
     return pc;
   }
@@ -56,9 +63,65 @@ class PcScreenSet extends EventEmitter {
   // Its main stream keeps its mode, so a short drop goes on where it was, unless the user wants it to stop.
   _gone(id) {
     delete this.table[id];
+    this.auto.delete(id);
     for (const pc of (this.extras.get(id) || new Map()).values()) if (pc.mode !== 'off') pc.setMode('off');
     if (this.stopOnDrop()) setTimeout(() => this._stopGone(id), 0); // a new socket (hub.js _down) is up again by then
     this.onChange();
+  }
+
+  // ---- "all screens" (screen.policy multi + all): every real monitor of this PC on one viewer ----
+  // Only for computers with realModel (Windows): the viewer asked for every screen (the phone viewer,
+  // shared/pcscreen-all.js). Stream 0 mirrors its monitor; each other real monitor gets an extra stream
+  // on ch 1… (shared/screen-ch.js), made once and switched off when the viewer stops asking.
+  _autoDesired(pc) {
+    const m = (pc && pc.mac) || {};
+    if (!(m.accept && m.multi && m.all && pc.mode === 'mirror')) return [];
+    const all = S.normalizeDisplays(this.realModel());
+    if (all.length < 2) return [];
+    const want = String(pc.monitorId || (pc.cfg && pc.cfg.monitor) || '');
+    const main = (want && all.find((d) => d.id === want)) || all.find((d) => d.primary) || all[0];
+    all.sort((a, b) => (a.x - b.x) || (a.y - b.y) || a.id.localeCompare(b.id));
+    return all.filter((d) => d !== main).slice(0, MAX_CH).map((d) => d.id);
+  }
+
+  _autoAllFor(pc) {
+    if (!this.realModel || !pc || !pc.link) return;
+    const id = pc.link.id;
+    if (!id || this.byId.get(id) !== pc) return;
+    let st = this.auto.get(id);
+    const key = this._autoDesired(pc).join(',');
+    if (st && !st.busy && st.key === key) return;
+    if (!st) this.auto.set(id, st = { busy: false, again: false, key: '', owned: new Map() });
+    st.key = key;
+    if (st.busy) { st.again = true; return; }
+    st.busy = true;
+    (async () => {
+      do {
+        st.again = false;
+        try { await this._autoStep(id, pc, st); } catch (_) { /* the next state tries again */ }
+      } while (st.again);
+      st.busy = false;
+    })();
+  }
+
+  async _autoStep(id, pc, st) {
+    const desired = this._autoDesired(pc);
+    for (const [ch, disp] of [...st.owned]) {
+      if (desired[ch - 1] === disp) continue;
+      const ex = this.extras.get(id) && this.extras.get(id).get(ch);
+      if (ex && String(ex.monitorId || '') === disp && ex.mode !== 'off') await this._setExtra(id, pc, { mode: 'off', ch });
+      st.owned.delete(ch);
+    }
+    for (let i = 0; i < desired.length; i++) {
+      const ch = i + 1, disp = desired[i];
+      const ex = this.extras.get(id) && this.extras.get(id).get(ch);
+      if (!ex || ex.mode === 'off' || String(ex.monitorId || '') !== disp) {
+        const r = await this._setExtra(id, pc, { ch, displayId: disp });
+        if (r && r.ok) st.owned.set(ch, disp);
+      } else if (!st.owned.has(ch)) {
+        // an extra the computer's map already gave this device: leave its choice as it is
+      }
+    }
   }
 
   _stopGone(id) {
