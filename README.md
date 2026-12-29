@@ -20,7 +20,13 @@
 > - **Portrait:** the monitors are stacked vertically, in the same arrangement as the PC's displays.
 > - **Landscape:** the monitors sit side by side.
 > - **Picker (`All | 1 | 2 …`):** a small pill at the bottom shows every screen, or one screen full size.
->   Touching a pane drives that monitor (each pane has its own trackpad cursor); the keyboard works too.
+> - **One pointer across all screens:** in Touchpad mode the mouse is one pointer over the whole desktop.
+>   Slide your finger and it crosses from one monitor to the next at the edge where the PC's displays meet
+>   (there is no need to pick a pane first); tap clicks where the pointer is. Direct touch drives the pane
+>   under the finger, and the keyboard goes to the current screen.
+> - **Pinch to zoom:** two fingers zoom the screen under them (each screen keeps its own zoom and pan),
+>   three fingers pan the zoomed view, and two fingers scroll the screen under them. Works in single-screen
+>   view too.
 > - **Mirror / Extend still work:** Extend shows the single virtual monitor, Mirror brings all real
 >   monitors back. Extra streams carry no sound (sound stays on the main stream).
 > - **How it works:** the phone viewer sends `screen.policy` with `multi: true, all: true`. The Windows PC

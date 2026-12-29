@@ -803,6 +803,8 @@ class Screen(core: Core) : Feature(core) {
 
     override fun onWelcome(host: Host) {
         resetVideo()
+        state = null
+        lastInfo = null
         val h = this.host
         if (h != null) {
             for (ch in extraChannels) h.post(msg("stream.stop", "ch" to ch))
@@ -823,6 +825,18 @@ class Screen(core: Core) : Feature(core) {
             refreshFollowups = 0
             cancelDesktopWait()
             if (previewSession == session) desktopPreviews = DesktopPreview.empty(session)
+            // The viewer stayed open across a reconnection (the computer restarted): ask the new
+            // session to share again, as attach() does when the viewer is first opened.
+            val viewerHost = host
+            if (viewing && viewerHost != null && viewW > 0 && viewH > 0) {
+                if (core.link.ble) {
+                    waitWifi = viewW to viewH
+                    core.net.need("screen")
+                    core.changed()
+                } else if (core.link.connected) {
+                    policy(viewW, viewH)
+                }
+            }
         }
     }
 

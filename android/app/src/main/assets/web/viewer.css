@@ -21,6 +21,10 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
    (stacked in portrait, side by side in landscape). */
 video.td-extra { position: fixed; z-index: 0; background: #000; object-fit: contain; }
 video.td-on { outline: 2px solid rgba(120, 180, 255, .9); outline-offset: -2px; }
+/* Each screen sits in a pane (viewer.js): the pane clips a zoomed picture to its own screen, and
+   the outline marks the screen the pointer is on. */
+.td-pane { position: fixed; z-index: 0; overflow: hidden; background: #000; }
+.td-pane.td-on { outline: 2px solid rgba(120, 180, 255, .9); outline-offset: -2px; }
 /* Which screen the touchpad/pointer drives: All, or one screen alone. */
 #td-screens {
   position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);

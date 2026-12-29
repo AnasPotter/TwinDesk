@@ -83,7 +83,23 @@
   let activeCh = 0; // the screen the touchpad/pointer drives now
   let viewMode = 'both'; // 'both' | a ch shown alone
   let paneBoxes = new Map(); // ch -> { x, y, w, h }: where each screen is drawn now
-  const supportsViewGestures = () => !extras.size && (!!detail || (touchpadZoom && touchMode === 'pad'));
+  const paneEls = new Map(); // ch -> wrapper div (clips a zoomed screen to its pane) while extras are shown
+  // Pinch/pan state of each screen while extras are shown; with one screen the legacy zoom/panX/panY
+  // globals stay in charge (viewOf returns an object reading and writing them).
+  const views = new Map(); // ch -> { zoom, panX, panY }
+  const legacyView = {
+    get zoom() { return zoom; }, set zoom(v) { zoom = v; },
+    get panX() { return panX; }, set panX(v) { panX = v; },
+    get panY() { return panY; }, set panY(v) { panY = v; },
+  };
+  function viewOf(ch) {
+    if (!extras.size) return ch === 0 || ch === undefined ? legacyView : { zoom: 1, panX: 0, panY: 0 };
+    let v = views.get(ch);
+    if (!v) { v = { zoom: 1, panX: 0, panY: 0 }; views.set(ch, v); }
+    return v;
+  }
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  const supportsViewGestures = () => !!detail || (touchpadZoom && touchMode === 'pad');
 
   function cancelDetail() {
     clearTimeout(detailTimer);
@@ -106,7 +122,7 @@
     const owner = videoOwner, revision = detailRevision;
     if (!detail || !viewGestures || typeof TD.detail !== 'function' ||
         typeof TD.canDecodeVideo !== 'function' || !(owner && owner.playing) ||
-        (zoom <= 1 && detailHeight === 0)) return;
+        (viewOf(0).zoom <= 1 && detailHeight === 0)) return;
     const current = () => revision === detailRevision && owner === videoOwner &&
       owner.pc === pc && owner.playing && !document.hidden &&
       pc.connectionState === 'connected' && !touches.size;
@@ -114,10 +130,11 @@
       detailTimer = null;
       if (!current()) return;
       let height = 0;
-      const r = fitRect();
+      const r = fitRect(0);
       if (!r) return;
-      const need = r.h * zoom * (window.devicePixelRatio || 1) / 1.04;
-      if (zoom > 1 && need > detail.baseline) {
+      const z = viewOf(0).zoom;
+      const need = r.h * z * (window.devicePixelRatio || 1) / 1.04;
+      if (z > 1 && need > detail.baseline) {
         if (!(owner.detailSizes && owner.detailSizes.length)) {
           let codec;
           try {
@@ -158,11 +175,26 @@
   function drawnFor(ch) {
     const r = fitRect(ch);
     if (!r) return null;
-    if (ch !== 0 || extras.size || zoom <= 1) return r;
-    const W = window.innerWidth, H = window.innerHeight;
-    return { x: (W - r.w * zoom) / 2 + panX, y: (H - r.h * zoom) / 2 + panY, w: r.w * zoom, h: r.h * zoom };
+    const st = viewOf(ch);
+    if (st.zoom <= 1) return r;
+    const b = boxOf(ch) || { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    return { x: cx + st.panX - r.w * st.zoom / 2, y: cy + st.panY - r.h * st.zoom / 2, w: r.w * st.zoom, h: r.h * st.zoom };
   }
   function resetLocalZoom() {
+    if (extras.size) {
+      let any = false;
+      for (const v of views.values()) if (v.zoom !== 1 || v.panX || v.panY) { any = true; break; }
+      if (!any) return;
+      cancelInput();
+      for (const [ch, v] of views) {
+        if (v.zoom === 1 && !v.panX && !v.panY) continue;
+        v.zoom = 1; v.panX = 0; v.panY = 0;
+        applyViewport(ch);
+      }
+      scheduleDetail();
+      return;
+    }
     if (zoom === 1) return;
     cancelInput();
     zoom = 1;
@@ -171,13 +203,21 @@
     scheduleDetail();
   }
 
-  function applyViewport() {
-    const r = zoom > 1 ? fitRect(0) : null;
-    const dx = r ? Math.max(0, (r.w * zoom - window.innerWidth) / 2) : 0;
-    const dy = r ? Math.max(0, (r.h * zoom - window.innerHeight) / 2) : 0;
-    panX = Math.max(-dx, Math.min(dx, panX));
-    panY = Math.max(-dy, Math.min(dy, panY));
-    video.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  function applyViewport(ch = 0) {
+    const v = videoOf(ch);
+    if (!v) return;
+    const st = viewOf(ch);
+    const b = boxOf(ch);
+    const r = st.zoom > 1 && b ? fitRect(ch) : null;
+    const dx = r ? Math.max(0, (r.w * st.zoom - b.w) / 2) : 0;
+    const dy = r ? Math.max(0, (r.h * st.zoom - b.h) / 2) : 0;
+    st.panX = Math.max(-dx, Math.min(dx, st.panX));
+    st.panY = Math.max(-dy, Math.min(dy, st.panY));
+    if (!extras.size) {
+      video.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+      return;
+    }
+    v.style.transform = `translate(${st.panX}px, ${st.panY}px) scale(${st.zoom})`;
   }
   window.addEventListener('resize', () => { if (viewGestures) cancelViewTouch(); if (extras.size) layoutPanes(); applyViewport(); scheduleDetail(); });
 
@@ -249,15 +289,62 @@
   function hideLabel(ch) { const el = extraUi.labels.get(ch); if (el) el.style.display = 'none'; }
   function markActive() {
     for (const ch of [0, ...extras.keys()]) {
+      const p = paneEls.get(ch);
+      if (p && p.classList) p.classList.toggle('td-on', extras.size > 0 && ch === activeCh && paneBoxes.has(ch));
       const v = videoOf(ch);
-      if (v && v.classList) v.classList.toggle('td-on', extras.size > 0 && ch === activeCh && paneBoxes.has(ch));
+      if (v && v.classList && !p) v.classList.toggle('td-on', extras.size > 0 && ch === activeCh && paneBoxes.has(ch));
       const lab = extraUi.labels.get(ch);
       if (lab && lab.classList) lab.classList.toggle('on', ch === activeCh);
     }
   }
+  function adopt(parent, child) {
+    if (child.parentNode && child.parentNode !== parent) {
+      try { child.parentNode.removeChild(child); } catch (_) {}
+    }
+    if (child.parentNode !== parent) {
+      try { parent.appendChild(child); } catch (_) {}
+    }
+  }
+  function ensurePane(ch) {
+    let p = paneEls.get(ch);
+    if (p) return p;
+    p = document.createElement('div');
+    p.className = 'td-pane';
+    p.style.position = 'fixed';
+    p.style.zIndex = '0';
+    p.style.overflow = 'hidden';
+    p.style.background = '#000';
+    document.body.appendChild(p);
+    paneEls.set(ch, p);
+    return p;
+  }
+  function dropPane(ch, videoEl) {
+    const p = paneEls.get(ch);
+    if (!p) return;
+    paneEls.delete(ch);
+    const v = videoEl || (ch === 0 ? video : (extras.get(ch) || {}).video || null);
+    if (v && v.parentNode === p) { try { p.removeChild(v); } catch (_) {} }
+    if (p.parentNode) { try { p.parentNode.removeChild(p); } catch (_) {} }
+  }
   function layoutPanes() {
     if (!extras.size) {
+      const had = paneEls.size > 0;
+      for (const ch of [...paneEls.keys()]) dropPane(ch);
       paneBoxes = new Map();
+      if (had) {
+        if (video.parentNode && video.parentNode !== document.body) {
+          try { video.parentNode.removeChild(video); } catch (_) {}
+        }
+        if (video.parentNode !== document.body) {
+          try { document.body.appendChild(video); } catch (_) {}
+        }
+        video.style.position = ''; video.style.left = ''; video.style.top = '';
+        video.style.width = ''; video.style.height = ''; video.style.objectFit = '';
+        video.style.display = ''; video.style.transform = ''; video.style.zIndex = '';
+        if (video.classList) video.classList.remove('td-on');
+        zoom = 1; panX = panY = 0;
+        views.clear();
+      }
       for (const el of extraUi.labels.values()) el.style.display = 'none';
       if (extraUi.bar) extraUi.bar.style.display = 'none';
       video.style.left = ''; video.style.top = ''; video.style.width = ''; video.style.height = ''; video.style.display = '';
@@ -275,6 +362,17 @@
       zoom = 1; panX = panY = 0;
       video.style.transform = '';
     }
+    for (const ch of live) {
+      const v = videoOf(ch);
+      if (!v) continue;
+      const p = ensurePane(ch);
+      adopt(p, v);
+      v.style.position = 'absolute';
+      v.style.left = '0'; v.style.top = '0';
+      v.style.width = '100%'; v.style.height = '100%';
+      v.style.objectFit = 'contain';
+      v.style.display = '';
+    }
     const shown = viewMode === 'both' ? live : [viewMode];
     const W = Math.max(0, window.innerWidth), H = Math.max(0, window.innerHeight);
     const gap = 2, n = shown.length;
@@ -285,24 +383,22 @@
     shown.forEach((ch, i) => {
       const box = { x: portrait ? 0 : i * (eachW + gap), y: portrait ? i * (eachH + gap) : 0, w: eachW, h: eachH };
       boxes.set(ch, box);
-      const v = videoOf(ch);
-      if (v && v.style) {
-        v.style.position = 'fixed';
-        v.style.left = box.x + 'px'; v.style.top = box.y + 'px';
-        v.style.width = box.w + 'px'; v.style.height = box.h + 'px';
-        v.style.display = '';
-        v.style.objectFit = 'contain';
+      const p = paneEls.get(ch);
+      if (p && p.style) {
+        p.style.display = '';
+        p.style.left = box.x + 'px'; p.style.top = box.y + 'px';
+        p.style.width = box.w + 'px'; p.style.height = box.h + 'px';
       }
       placeLabel(ch, box, i + 1);
     });
     paneBoxes = boxes;
-    for (const [ch, ex] of extras) {
+    for (const [ch, p] of paneEls) {
       if (!boxes.has(ch)) {
-        if (ex.video && ex.video.style) ex.video.style.display = 'none';
+        if (p && p.style) p.style.display = 'none';
         hideLabel(ch);
       }
     }
-    video.style.display = boxes.has(0) ? '' : 'none';
+    for (const ch of shown) applyViewport(ch);
     viewGestures = !!pc && supportsViewGestures();
     markActive();
     updateControls();
@@ -314,6 +410,64 @@
       if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return ch;
     }
     return paneBoxes.has(activeCh) ? activeCh : (paneBoxes.keys().next().value || 0);
+  }
+  function displayOf(ch) {
+    const st = ch === 0 ? mainState : (extras.get(ch) || {}).state;
+    const d = st && st.display;
+    return d && Number.isFinite(d.x) && Number.isFinite(d.y) && d.w > 0 && d.h > 0 ? d : null;
+  }
+  // The computer's own arrangement of the screens shown now, in its desktop pixels (screen.state
+  // display): when it didn't tell us, side by side, 1920×1080 each, in the order shown.
+  function deskRects() {
+    const chs = [...paneBoxes.keys()];
+    const rects = new Map();
+    if (chs.length && chs.every((ch) => displayOf(ch))) {
+      for (const ch of chs) {
+        const d = displayOf(ch);
+        rects.set(ch, { x: d.x, y: d.y, w: d.w, h: d.h });
+      }
+      return rects;
+    }
+    orderedChannels().filter((ch) => paneBoxes.has(ch)).forEach((ch, i) => {
+      rects.set(ch, { x: i * 1920, y: 0, w: 1920, h: 1080 });
+    });
+    return rects;
+  }
+  // The pointer went past the edge of its screen (nx/ny beyond 0…1). When the point beyond the edge
+  // lands on an adjacent screen of the computer's desktop, the pointer moves onto it; else null (it
+  // stays at the edge of its screen).
+  function crossChannel(ch, nx, ny) {
+    const rects = deskRects();
+    const d = rects.get(ch);
+    if (!d) return null;
+    const eps = 1;
+    if (nx < 0 || nx > 1) {
+      const edge = nx < 0 ? d.x : d.x + d.w;
+      const gy = d.y + clamp01(ny) * d.h;
+      for (const [ch2, r] of rects) {
+        if (ch2 === ch) continue;
+        const beside = nx > 1 ? r.x >= edge - eps : r.x + r.w <= edge + eps;
+        const onEdge = r.x - eps <= edge && r.x + r.w + eps >= edge;
+        if (beside && onEdge && gy >= r.y - eps && gy <= r.y + r.h + eps) {
+          const gx = d.x + nx * d.w;
+          return { ch: ch2, x: clamp01((gx - r.x) / r.w), y: clamp01((gy - r.y) / r.h) };
+        }
+      }
+    }
+    if (ny < 0 || ny > 1) {
+      const edge = ny < 0 ? d.y : d.y + d.h;
+      const gx = d.x + clamp01(nx) * d.w;
+      for (const [ch2, r] of rects) {
+        if (ch2 === ch) continue;
+        const beside = ny > 1 ? r.y >= edge - eps : r.y + r.h <= edge + eps;
+        const onEdge = r.y - eps <= edge && r.y + r.h + eps >= edge;
+        if (beside && onEdge && gx >= r.x - eps && gx <= r.x + r.w + eps) {
+          const gy = d.y + ny * d.h;
+          return { ch: ch2, x: clamp01((gx - r.x) / r.w), y: clamp01((gy - r.y) / r.h) };
+        }
+      }
+    }
+    return null;
   }
   function setActive(ch) {
     if (ch === activeCh) return;
@@ -340,15 +494,18 @@
       v.setAttribute('disablepictureinpicture', '');
       v.setAttribute('poster', 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
     }
-    document.body.appendChild(v);
     ex = { ch, state: null, info: null, pc: null, session: null, pending: null, stream: null, video: v };
     extras.set(ch, ex);
+    v.addEventListener('playing', () => applyViewport(ch));
+    v.addEventListener('resize', () => applyViewport(ch));
     layoutPanes();
     return ex;
   }
   function closeExtra(ch) {
     const ex = extras.get(ch);
     if (!ex) return;
+    dropPane(ch);
+    views.delete(ch);
     extras.delete(ch);
     if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
     try { ex.video.srcObject = null; } catch (_) {}
@@ -362,6 +519,8 @@
   function closeExtras() {
     for (const ch of [...extras.keys()]) {
       const ex = extras.get(ch);
+      dropPane(ch);
+      views.delete(ch);
       if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
       try { ex.video.srcObject = null; } catch (_) {}
       if (ex.video.parentNode) ex.video.parentNode.removeChild(ex.video);
@@ -369,6 +528,7 @@
       const lab = extraUi.labels.get(ch);
       if (lab) { if (lab.parentNode) lab.parentNode.removeChild(lab); extraUi.labels.delete(ch); }
     }
+    views.clear();
     activeCh = 0;
     viewMode = 'both';
     layoutPanes();
@@ -490,8 +650,12 @@
     reportVideo(false);
     videoOwner = null;
     if (viewGestures) {
-      zoom = 1; panX = panY = 0;
-      applyViewport();
+      if (extras.size) {
+        for (const [ch, v] of views) { v.zoom = 1; v.panX = 0; v.panY = 0; applyViewport(ch); }
+      } else {
+        zoom = 1; panX = panY = 0;
+        applyViewport();
+      }
     }
     detail = null;
     detailHeight = 0;
@@ -579,7 +743,7 @@
   }
 
   // Another monitor of the computer (ch 1…3): its own peer connection and <video>, with no sound
-  // (the sound goes with stream 0) and no zoom, stats or doctor (those are stream 0's).
+  // (the sound goes with stream 0) and no detail tier or doctor (those are stream 0's).
   async function onExtraOffer(ch, msg) {
     const ex = ensureExtra(ch);
     if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
@@ -763,13 +927,26 @@
     cancelFinger();
     if (touches.size >= 4) { if (gesture) gesture.frozen = true; return; }
     if (gesture && gesture.frozen) return;
+    const ids = [...touches.keys()];
+    let gch = 0;
+    if (extras.size) {
+      const list = ids.map((id) => touches.get(id));
+      gch = list[0] && Number.isInteger(list[0].ch) ? list[0].ch : 0;
+      // Fingers on different screens are not a gesture on either one.
+      if (list.some((v) => !v || v.ch !== gch)) {
+        gesture = { ids, ch: gch, frozen: true };
+        return;
+      }
+    }
     if (gesture && gesture.latched) {
       if (gesture.ids.length !== 2 || touches.size !== 3 || performance.now() - gesture.started >= 150) return;
-      zoom = gesture.zoom; panX = gesture.panX; panY = gesture.panY; applyViewport();
+      const v = viewOf(gesture.ch);
+      v.zoom = gesture.zoom; v.panX = gesture.panX; v.panY = gesture.panY;
+      applyViewport(gesture.ch);
     }
-    const ids = [...touches.keys()];
     const at = fingerGeometry(ids);
-    gesture = { ids, at, last: at, zoom, panX, panY, started: performance.now(), latched: false, frozen: false, mode: null, queued: false };
+    const view = viewOf(gch);
+    gesture = { ch: gch, ids, at, last: at, zoom: view.zoom, panX: view.panX, panY: view.panY, started: performance.now(), latched: false, frozen: false, mode: null, queued: false };
   }
   function moveGesture(e) {
     const g = gesture;
@@ -804,36 +981,42 @@
         return;
       }
       const dx = (g.last.x - at.x) * 2, dy = (g.last.y - at.y) * 2;
-      if (Math.abs(dx) + Math.abs(dy) >= 1) { send({ t: 'in.wh', dx, dy }); g.last = at; }
+      if (Math.abs(dx) + Math.abs(dy) >= 1) { sendOn(g.ch || 0, { t: 'in.wh', dx, dy }); g.last = at; }
       return;
     }
-    if (!fitRect()) return;
+    if (!fitRect(g.ch)) return;
+    const view = viewOf(g.ch);
+    const b = boxOf(g.ch);
+    const cx = b ? b.x + b.w / 2 : window.innerWidth / 2;
+    const cy = b ? b.y + b.h / 2 : window.innerHeight / 2;
     if (g.mode === 'pan') {
-      panX = g.panX + at.x - g.at.x;
-      panY = g.panY + at.y - g.at.y;
-      applyViewport();
+      view.panX = g.panX + at.x - g.at.x;
+      view.panY = g.panY + at.y - g.at.y;
+      applyViewport(g.ch);
       return;
     }
     const min = 1;
     const max = Math.max(4, g.zoom);
     const next = Math.max(min, Math.min(max, g.at.span > 0 ? g.zoom * at.span / g.at.span : g.zoom));
-    zoom = Math.abs(next - 1) < 0.05 ? 1 : next;
-    panX = at.x - window.innerWidth / 2 - (g.at.x - window.innerWidth / 2 - g.panX) * zoom / g.zoom;
-    panY = at.y - window.innerHeight / 2 - (g.at.y - window.innerHeight / 2 - g.panY) * zoom / g.zoom;
-    applyViewport();
+    view.zoom = Math.abs(next - 1) < 0.05 ? 1 : next;
+    view.panX = at.x - cx - (g.at.x - cx - g.panX) * view.zoom / g.zoom;
+    view.panY = at.y - cy - (g.at.y - cy - g.panY) * view.zoom / g.zoom;
+    applyViewport(g.ch);
   }
-  function followCursor() {
+  function followCursor(ch = activeCh) {
     if (!viewGestures) return;
-    const r = drawn(activeCh);
-    if (!r || (r.w <= window.innerWidth && r.h <= window.innerHeight)) return;
-    const c0 = cursorOf(activeCh);
+    const b = boxOf(ch);
+    const r = drawn(ch);
+    if (!r || !b || (r.w <= b.w && r.h <= b.h)) return;
+    const c0 = cursorOf(ch);
     const x = r.x + c0.x * r.w, y = r.y + c0.y * r.h;
     const margin = 32;
-    if (x < margin) panX += margin - x;
-    else if (x > window.innerWidth - margin) panX += window.innerWidth - margin - x;
-    if (y < margin) panY += margin - y;
-    else if (y > window.innerHeight - margin) panY += window.innerHeight - margin - y;
-    applyViewport();
+    const v = viewOf(ch);
+    if (x < b.x + margin) v.panX += b.x + margin - x;
+    else if (x > b.x + b.w - margin) v.panX += b.x + b.w - margin - x;
+    if (y < b.y + margin) v.panY += b.y + margin - y;
+    else if (y > b.y + b.h - margin) v.panY += b.y + b.h - margin - y;
+    applyViewport(ch);
   }
 
   // Real touch (Direct, the computer takes in.tc): every finger as a finger on its touch screen, so
@@ -875,11 +1058,14 @@
     cancelDetail();
     if (penNear || performance.now() - Math.max(penAway, penAt) < PALM_MS) return; // the hand holding the pen
     const ch = hitChannel(e.clientX, e.clientY);
-    if (!touches.size) setActive(ch);
+    // Several screens, touchpad: one pointer crosses from screen to screen by itself, so a finger
+    // landing on a pane doesn't pick that pane; only the pointer's position decides.
+    const padAcross = extras.size > 0 && touchMode === 'pad';
+    if (!touches.size && !padAcross) setActive(ch);
     if (real()) return tcDown(e, ch);
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY, ch });
     if (viewGestures && (touches.size > 1 || gesture)) { beginGesture(); return; }
-    if (touchMode === 'pad') return padDown(e, ch);
+    if (touchMode === 'pad') return padDown(e, padAcross ? activeCh : ch);
     if (touches.size === 1) {
       const p = norm(e.clientX, e.clientY, false, ch);
       if (!p) return;
@@ -922,6 +1108,26 @@
     if (!one) return;
     if (touchMode === 'pad') return padMove(e);
     if (one.id !== undefined && e.pointerId !== one.id) return;
+    if (extras.size && touches.size === 1) {
+      const over = hitChannel(e.clientX, e.clientY);
+      if (over !== one.ch && paneBoxes.has(over)) {
+        const np = norm(e.clientX, e.clientY, true, over);
+        if (np) {
+          if (one.dragging) {
+            sendOn(one.ch, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
+            one.ch = over;
+            one.p = np;
+            sendOn(over, { t: 'in.md', x: np.x, y: np.y, b: B.LEFT });
+            sendAt(over, np.x, np.y);
+          } else {
+            one.ch = over;
+            one.p = np;
+            if (one.moved) sendAt(over, np.x, np.y);
+          }
+          return;
+        }
+      }
+    }
     const p = norm(e.clientX, e.clientY, true, one.ch);
     if (!p) return;
     if (!one.moved && Math.hypot(e.clientX - one.sx, e.clientY - one.sy) > SLOP) {
@@ -997,16 +1203,17 @@
 
   function padDown(e, ch) {
     if (touches.size === 1) {
-      const zoomed = touchpadZoom && zoom > 1;
+      const zoomed = touchpadZoom && viewOf(ch).zoom > 1;
       const r = zoomed ? drawn(ch) : null;
       const cur = cursorOf(ch);
       const x = e.clientX, y = e.clientY;
       let reposition = null;
       if (r) {
+        const b = boxOf(ch);
         const cursorX = r.x + cur.x * r.w, cursorY = r.y + cur.y * r.h;
         // After a manual pan, keep the chosen view if the old pointer is offscreen.
-        if (cursorX < 0 || cursorX > window.innerWidth || cursorY < 0 || cursorY > window.innerHeight) reposition = norm(x, y, true, ch);
-      } else followCursor();
+        if (!b || cursorX < b.x || cursorX > b.x + b.w || cursorY < b.y || cursorY > b.y + b.h) reposition = norm(x, y, true, ch);
+      } else followCursor(ch);
       one = { ch, id: e.pointerId, sx: x, sy: y, lx: x, ly: y, t0: performance.now(), moved: false, right: false, held: false, reposition };
       one.timer = setTimeout(() => {
         if (!one || one.moved) return;
@@ -1056,10 +1263,27 @@
     one.lx = e.clientX;
     one.ly = e.clientY;
     const g = speed * (1 + Math.min(1, Math.hypot(dx, dy) / 30));
-    cur.x = Math.min(1, Math.max(0, cur.x + (dx * g) / r.w));
-    cur.y = Math.min(1, Math.max(0, cur.y + (dy * g) / r.h));
-    followCursor();
-    sendAt(ch, cur.x, cur.y);
+    const nx = cur.x + (dx * g) / r.w;
+    const ny = cur.y + (dy * g) / r.h;
+    let next = { ch, x: clamp01(nx), y: clamp01(ny) };
+    // Several screens: past the edge of this screen the pointer carries on into the one next to it.
+    if (extras.size && !one.dragging && (nx < 0 || nx > 1 || ny < 0 || ny > 1)) {
+      const crossed = crossChannel(ch, nx, ny);
+      if (crossed) next = crossed;
+    }
+    if (next.ch !== ch) {
+      cur.x = clamp01(nx); cur.y = clamp01(ny);
+      one.ch = next.ch;
+      const nc = cursorOf(next.ch);
+      nc.x = next.x; nc.y = next.y;
+      setActive(next.ch);
+    } else {
+      cur.x = next.x; cur.y = next.y;
+    }
+    const now = one.ch;
+    const cNow = cursorOf(now);
+    followCursor(now);
+    sendAt(now, cNow.x, cNow.y);
     previewPointer();
   }
   function padUp(e) {
