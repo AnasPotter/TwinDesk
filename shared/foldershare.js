@@ -34,7 +34,14 @@ const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const P = require('./protocol.js');
 
+const WIN = process.platform === 'win32';
+// Files looked at together. Node has 4 threads for the disk: a slow one (a network folder) gets 3, so
+// one stays free for the rest of the app; a quick one gets enough waiting that no thread sits idle.
+const LIST_SLOW = 3;
+const LIST_QUICK = 16;
+const LIST_GROUP = 64; // files between two checks that the listed folder is still itself, and of the disk's speed
 const op = (url) => String(url).replace(/^\/[^/?]+/, '/…'); // a request, for the log: never the token
+const entry = (f, st) => ({ name: path.basename(f), dir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: Math.floor(st.mtimeMs) }); // a file or folder, as the phone gets it
 const isLoopback = (a) => a === '127.0.0.1' || a === '::1' || a === 'localhost';
 const str = (v, n = 200) => (typeof v === 'string' ? v.slice(0, n) : '');
 
@@ -388,6 +395,51 @@ class FolderShare extends EventEmitter {
     return parent && inside(parent) ? { p: path.join(parent, path.basename(p)), root } : null;
   }
 
+  // What's in the folder p (in root), in the disk's order, as the phone gets it; null when it can't be read.
+  // A link out of root is left out, and so is what this user can't open. Only a real path tells for
+  // sure, and it's slow (a big folder took seconds), so it's asked only for what may lead elsewhere:
+  //   - Mac, Linux: lstat never follows the name itself, so a plain file or folder is where it seems.
+  //   - Windows: a drive mounted in a folder looks like a plain folder to lstat, so only files skip
+  //     it, and none that readdir marks as a link (any reparse point, a OneDrive one too). lstat also
+  //     answers for a file this user may not open, which its real path never did: readlink opens it
+  //     the same way (EINVAL: opened, and not a link).
+  async _list(p, root) {
+    const fsp = fs.promises;
+    // Not withFileTypes elsewhere: where the disk doesn't tell types, one file gone meanwhile fails it all.
+    const found = await fsp.readdir(p, { withFileTypes: WIN }).catch(() => null);
+    if (!found) return null;
+    const items = [];
+    const inside = (f) => f === root || f.startsWith(root + path.sep);
+    const byRealPath = async (f) => {
+      const real = await fsp.realpath(f).catch(() => '');
+      return real && inside(real) ? fsp.stat(real).catch(() => null) : null;
+    };
+    const look = async ({ f, plain }) => {
+      const st = plain && inside(f) ? await fsp.lstat(f).catch(() => null) : null;
+      const sure = st && (WIN ? st.isFile() && await fsp.readlink(f).then(() => false, (e) => e.code === 'EINVAL') : st.isFile() || st.isDirectory());
+      return sure ? st : byRealPath(f);
+    };
+    let together = LIST_SLOW;
+    for (let i = 0; i < found.length; i += LIST_GROUP) {
+      const t = performance.now();
+      // Made ready a group at a time: all of a big folder at once would hold up the mouse.
+      const group = found.slice(i, i + LIST_GROUP)
+        .map((d) => (WIN ? { n: d.name, plain: d.isFile() } : { n: d, plain: true }))
+        .filter(({ n }) => !(n === '.DS_Store' || n.startsWith('._') || /^(desktop\.ini|Thumbs\.db)$/i.test(n)))
+        .map(({ n, plain }) => ({ f: path.join(p, n), plain, st: null }));
+      const each = (fn) => {
+        const left = group.values(); // shared: each takes the next one
+        return Promise.all(Array.from({ length: together }, async () => { for (const x of left) x.st = await fn(x); }));
+      };
+      await each(look);
+      // p itself swapped for a link meanwhile: lstat went through it.
+      if (await fsp.realpath(p).catch(() => '') !== p) await each(({ f }) => byRealPath(f));
+      together = performance.now() - t < LIST_GROUP ? LIST_QUICK : LIST_SLOW; // under 1 ms a file
+      for (const { f, st } of group) if (st && (st.isDirectory() || st.isFile())) items.push(entry(f, st));
+    }
+    return items;
+  }
+
   // /<token>/<op>?p=<path>[&name=]: list, stat, file (GET, PUT), mkdir, delete, rename.
   async _handle(req, res) {
     const u = new URL(req.url, 'http://x');
@@ -403,7 +455,6 @@ class FolderShare extends EventEmitter {
     const rel = u.searchParams.get('p');
     const at = await this._local(rel, { entry: req.method === 'POST' && (op === 'delete' || op === 'rename') });
     if (!at) return done(400);
-    const entry = (f, st) => ({ name: path.basename(f), dir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: Math.floor(st.mtimeMs) });
     const fsp = fs.promises;
     if (at.top) { // the shared folders, by name: only looked at
       const op2 = `${req.method} ${op}`;
@@ -419,16 +470,8 @@ class FolderShare extends EventEmitter {
     const { p, root } = at;
     switch (`${req.method} ${op}`) {
       case 'GET list': {
-        const names = await fsp.readdir(p).catch(() => null);
-        if (!names) return done(404);
-        const items = [];
-        for (const n of names) {
-          if (n === '.DS_Store' || n.startsWith('._') || /^(desktop\.ini|Thumbs\.db)$/i.test(n)) continue;
-          const real = await fsp.realpath(path.join(p, n)).catch(() => '');
-          if (!real || !(real === root || real.startsWith(root + path.sep))) continue; // a link out of the folder
-          const st = await fsp.stat(real).catch(() => null);
-          if (st && (st.isDirectory() || st.isFile())) items.push(entry(path.join(p, n), st));
-        }
+        const items = await this._list(p, root);
+        if (!items) return done(404);
         let free = 0;
         try { const s = await fsp.statfs(p); free = s.bavail * s.bsize; } catch {}
         return done(200, JSON.stringify({ items, free }));
