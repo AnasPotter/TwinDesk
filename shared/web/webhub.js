@@ -640,7 +640,8 @@ class WebHub extends EventEmitter {
   // A photo in the page's lists: a small picture of it, over a slow link in place of megabytes.
   async _thumb(req, res, u, fid, file, st) {
     if (!this.thumbs) this.thumbs = new WebThumbs();
-    const b = await this.thumbs.get(file, st, () => res.destroyed).catch(() => null);
+    // Stopped, a connection still open can ask on: the photo then, not a new window.
+    const b = this.running ? await this.thumbs.get(file, st, () => res.destroyed).catch(() => null) : null;
     if (res.destroyed) return undefined; // the page went on meanwhile
     if (!b) { u.searchParams.delete('thumb'); return this._download(req, res, u, fid); } // looked at again: it may be gone by now
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': b.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });

@@ -31,6 +31,7 @@ const thumbs = WebThumbs && new WebThumbs({ make });
 const hub = new WebHub({ dir: path.join(tmp, 'web'), webRoot: path.join(ROOT, 'web'), tdRoot: tmp, getCfg: () => ({}), self: () => ({ id: 'pc', name: 'PC', os: 'win' }), thumbs });
 hub.devices.push({ id: 'a', name: 'a', keyHash: 'x', at: 1 }, { id: 'b', name: 'b', keyHash: 'y', at: 1 });
 const token = hub._token(hub.devices[0]);
+hub.running = true;
 
 const get = async (url, { method = 'GET', headers = {}, cut = false } = {}) => {
   const parts = [];
@@ -121,6 +122,19 @@ const same = (r, bytes, why) => { assert.strictEqual(r.code, 200, why); assert.o
   const gone = await get(add('d.jpg', jpeg(4000, 3000, 100000)).thumb, { cut: true });
   assert.strictEqual(gone.code, 0, 'nothing written');
 
+  let asked = null;
+  const real = thumbs.get;
+  thumbs.get = (f, s2, g) => { asked = g; return real.call(thumbs, f, s2, g); };
+  const e2 = add('e2.jpg', jpeg(4000, 3000, 100000));
+  await get(e2.thumb, { cut: true });
+  assert.strictEqual(asked(), true, 'the page left: it says so');
+  asked = null;
+  hub.running = false;
+  same(await get(e2.thumb), e2.bytes, 'TwinDesk Web is off: the photo');
+  assert.strictEqual(asked, null);
+  hub.running = true;
+  thumbs.get = real;
+
   // ---- memory stays bounded ----
   answer = () => Buffer.alloc(90000);
   const big = path.join(tmp, 'e.jpg');
@@ -166,6 +180,14 @@ const same = (r, bytes, why) => { assert.strictEqual(r.code, 200, why); assert.o
   reply = works;
   assert.strictEqual(await w.get(big, st(3)), null, 'one that breaks it each time isn’t tried for ever');
   assert.strictEqual(wins, n);
+
+  // …and the healthy one made beside it isn't given up with it.
+  reply = (id, win) => { if (w.waits.size === 2) crashes(id, win); }; // with both in it
+  assert.deepStrictEqual(await Promise.all([w.get(big, st(20)), w.get(big, st(21))]), [null, null]);
+  const breaks = w.seq + 1; // the first of the two, asked for again
+  reply = (id, win) => (id === breaks ? setTimeout(crashes, 30, id, win) : setTimeout(works, 60, id, win));
+  const pair = await Promise.all([w.get(big, st(20)), w.get(big, st(21))]);
+  assert.ok(pair[0] === null && SMALL.equals(pair[1]));
 
   // Asked for by a page that's gone: not made, unless somebody else waits for it, or asks later.
   reply = works;

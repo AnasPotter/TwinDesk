@@ -42,6 +42,7 @@ class WebThumbs {
     this.bytes = 0;
     this.queue = [];
     this.busy = 0;
+    this.alone = false;
     this.large = Promise.resolve(null);
     this.win = null;
     this.waits = new Map();
@@ -82,13 +83,15 @@ class WebThumbs {
   }
 
   _next() {
-    while (this.busy < AT_ONCE && this.queue.length) {
+    while (this.busy < AT_ONCE && !this.alone && this.queue.length) {
+      if (this.busy && this.queue[0].e.lost) return; // lost once: made alone, so only the one that breaks the window is given up
       const { file, e, done } = this.queue.shift();
       const left = e.gone.every((g) => g());
       e.gone = null;
       if (left) { done(SKIP); continue; }
       this.busy++;
-      this._one(file).catch(() => null).then((b) => { this.busy--; done(b); this._next(); });
+      this.alone = !!e.lost;
+      this._one(file).catch(() => null).then((b) => { this.busy--; this.alone = false; done(b); this._next(); });
     }
   }
 
