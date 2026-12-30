@@ -14,14 +14,17 @@
 // On every direct link (computer↔computer, computer↔phone), both ways:
 //   drop.hi   {ids: [..newest HI_IDS], gone: [ids], since?}   a link came up: what I have, which of those
 //                                                 were deleted (since: my oldest listed item's time when
-//                                                 the list is full: older ones aren't asked)
+//                                                 the list is full: older ones aren't asked; to a phone
+//                                                 also when the room is full by size)
 //   drop.msgs {items: [item]}                      what you lacked, newest MAX_ANSWER, a few MB at a time
 //   drop.msg  {item}                               a new message
 //   drop.del  {id, from, at, to}                   deleted for everyone by its sender (a tombstone)
 //   drop.who  {} ← phone; {members: [{id, name, os, online}]} → phone: who it can send to (this computer
 //             first), on link up and whenever the phone asks (its Drop page opened)
 //   item: {id, from, name, os, at, to: '*' | device id, text?, file?: {name, size, mime, data (base64)}}
-// A phone (leaf) is sent only what it may see: to everyone, to it, or from it. Older apps ignore drop.*.
+// A phone (leaf) is sent only what it may see: to everyone, to it, or from it, and on drop.hi only what
+// it has room for (it keeps less than a computer, and would lack again what it threw away). Older apps
+// ignore drop.*.
 //
 // settings().drop: {on (default true), blocked: {id: name}}: a blocked device's messages aren't shown or
 // announced here (a computer still passes them on, as it does the others' private ones). Off: drop.* is
@@ -46,6 +49,9 @@ const MAX_FILE = 5 * 1024 * 1024;
 const MAX_TEXT = 8000;
 const KEEP = 500;
 const KEEP_BYTES = 200 * 1024 * 1024;
+// What a phone keeps (Drop.kt, Drop.swift: KEEP, KEEP_BYTES), the oldest going first as in _trim.
+const LEAF_KEEP = 300;
+const LEAF_BYTES = 100 * 1024 * 1024;
 const HELLO_MS = 4000; // a device with Drop on has said hello this long after it connected
 const HI_IDS = 300;
 const MAX_ANSWER = 150;
@@ -94,7 +100,7 @@ class DropRoom extends EventEmitter {
     super();
     Object.assign(this, {
       os: '', neighbors: () => [], send: () => false, isLeaf: () => false, members: () => [], onChange: () => {}, onNew: () => {},
-      keep: KEEP, keepBytes: KEEP_BYTES, now: () => Date.now(),
+      keep: KEEP, keepBytes: KEEP_BYTES, leafKeep: LEAF_KEEP, leafBytes: LEAF_BYTES, now: () => Date.now(),
     }, o);
     this.root = path.join(this.dir, 'drop');
     this.file = path.join(this.root, 'room.json');
@@ -175,10 +181,15 @@ class DropRoom extends EventEmitter {
     if (x && x.file && x.file.path) fs.rm(path.join(this.root, 'files', x.id), { recursive: true, force: true }, () => {});
   }
 
-  // The oldest go past KEEP items or KEEP_BYTES of files.
-  _trim() {
+  _bytes() {
     let bytes = 0;
     for (const x of this.items) if (x.file && x.file.path) bytes += x.file.size || 0;
+    return bytes;
+  }
+
+  // The oldest go past KEEP items or KEEP_BYTES of files.
+  _trim() {
+    let bytes = this._bytes();
     while (this.items.length > this.keep || (bytes > this.keepBytes && this.items.length)) {
       const x = this.items.shift();
       this.byId.delete(x.id);
@@ -225,6 +236,9 @@ class DropRoom extends EventEmitter {
     const list = this.items.filter((x) => this._canSee(id, x)).slice(-HI_IDS);
     const hi = { t: T.HI, ids: list.map((x) => x.id), gone: list.filter((x) => x.gone).map((x) => x.id) };
     if (list.length === HI_IDS) hi.since = list[0].at;
+    // Full by size (no room for one more file): a phone may still hold what went from here, and would
+    // send it all again only for it to go again.
+    else if (this.isLeaf(id) && this.items.length && this._bytes() > this.keepBytes - MAX_FILE) hi.since = this.items[0].at;
     this.send(id, hi);
     if (this.isLeaf(id)) this._who(id);
   }
@@ -266,7 +280,8 @@ class DropRoom extends EventEmitter {
     const buried = new Set(Array.isArray(m.gone) ? m.gone.filter((x) => typeof x === 'string').slice(0, HI_IDS) : []);
     const since = Number(m.since) || 0;
     // What it hasn't got, and deletions it hasn't heard of (it still has the message).
-    const lack = this.items.filter((x) => !x.hid && (!have.has(x.id) || (x.gone && !buried.has(x.id))) && x.at >= since && this._canSee(from, x)).slice(-MAX_ANSWER);
+    let lack = this.items.filter((x) => !x.hid && (!have.has(x.id) || (x.gone && !buried.has(x.id))) && x.at >= since && this._canSee(from, x));
+    lack = this.isLeaf(from) ? this._fits(from, lack, have, buried) : lack.slice(-MAX_ANSWER);
     let batch = [];
     let size = 0;
     for (const x of lack) {
@@ -278,6 +293,37 @@ class DropRoom extends EventEmitter {
       size += n;
     }
     if (batch.length) this.send(from, { t: T.MSGS, items: batch });
+  }
+
+  // Of what a phone lacks, what it would keep: newest first until it is full, as it trims (the first that
+  // doesn't fit takes everything older with it). Deletions of what it has always go, and first: they make
+  // room for the rest.
+  _fits(id, lack, have, buried) {
+    const send = new Set(lack);
+    // Its own items aren't sent back: it doesn't take them (see _take).
+    const room = this.items.filter((x) => have.has(x.id) ? this._canSee(id, x) : send.has(x) && (x.gone || x.from !== id));
+    const oldest = room.findIndex((x) => have.has(x.id));
+    const out = [];
+    const dels = [];
+    let held = 0; // bytes of what it has
+    let fresh = 0; // and of what it lacks
+    let full = false;
+    for (let i = room.length - 1; i >= 0; i -= 1) {
+      const x = room[i];
+      const size = x.file ? x.file.size || 0 : x.had || 0;
+      if (have.has(x.id)) {
+        if (send.has(x)) dels.push(x);
+        else if (!buried.has(x.id)) held += size;
+        continue;
+      }
+      fresh += size;
+      // It may have deleted files for itself, so what it has can weigh less than here: an item newer than
+      // its oldest (never trimmed there, so missed) is held back only when the missed ones alone fill it.
+      full = full || room.length - i > this.leafKeep || (i > oldest ? fresh : fresh + held) > this.leafBytes;
+      if (!full) out.push(x);
+    }
+    const first = dels.slice(0, MAX_ANSWER);
+    return [...first, ...out.slice(0, MAX_ANSWER - first.length).reverse()];
   }
 
   // An item from a link: kept and passed on the first time. True when the room changed.
@@ -333,6 +379,15 @@ class DropRoom extends EventEmitter {
     x.gone = true;
   }
 
+  // Deleted for me: the size stays, as a phone that has the file still gives it room (_fits).
+  _hide(x) {
+    this._dropFile(x);
+    if (x.file) x.had = x.file.size;
+    delete x.text;
+    delete x.file;
+    x.hid = true;
+  }
+
   // ---- this device ----
 
   post({ to = '*', text = '', file = null } = {}) {
@@ -379,12 +434,7 @@ class DropRoom extends EventEmitter {
       if (x.from !== this.self) return false;
       this._bury(x);
       this._flood({ t: T.DEL, id: x.id, from: x.from, at: x.at, to: x.to }, null, x);
-    } else {
-      this._dropFile(x);
-      delete x.text;
-      delete x.file;
-      x.hid = true;
-    }
+    } else this._hide(x);
     this._save();
     this.onChange();
     return true;
@@ -392,7 +442,7 @@ class DropRoom extends EventEmitter {
 
   clear() {
     this._load();
-    for (const x of this.items) if (this._mine(x) && !x.hid && !x.gone) { this._dropFile(x); delete x.text; delete x.file; x.hid = true; }
+    for (const x of this.items) if (this._mine(x) && !x.hid && !x.gone) this._hide(x);
     this._save();
     this.onChange();
   }
@@ -481,4 +531,4 @@ const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'im
 // By its extension: a file merely named "png" (or a hidden ".png") has none, so it isn't a picture.
 function mimeOf(p) { return MIME[path.extname(String(p)).slice(1).toLowerCase()] || 'application/octet-stream'; }
 
-module.exports = { DropRoom, T, clean, normalize, MAX_FILE, MAX_TEXT, KEEP, HI_IDS, mimeOf };
+module.exports = { DropRoom, T, clean, normalize, MAX_FILE, MAX_TEXT, KEEP, LEAF_KEEP, LEAF_BYTES, HI_IDS, mimeOf };
