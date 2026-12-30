@@ -63,14 +63,14 @@ UI.tab({
     const saveBtn = UI.button(tr('Save'), () => save([...chosen]), 'small primary');
     const renameBtn = UI.button(tr('Rename'), () => { renaming = [...chosen][0]; paint(); }, 'small');
     const deleteBtn = UI.button(tr('Delete'), () => {
-      if (!confirmDelete) { confirmDelete = true; return paint(); }
+      if (!confirmDelete) { confirmDelete = true; return mark(); }
       act({ a: 'delete', path: cwd, paths: [...chosen].map(join) });
       chosen.clear();
       confirmDelete = false;
       paint();
     }, 'small');
     const allBtn = UI.button(tr('All'), () => chooseAll(), 'small');
-    const clearBtn = UI.button(tr('Done'), () => { chosen.clear(); confirmDelete = false; paint(); }, 'small');
+    const clearBtn = UI.button(tr('Done'), () => { chosen.clear(); confirmDelete = false; mark(); }, 'small');
     const folderRow = UI.saveFolderRow(); // Download location, with the page's settings below the files
     const selBar = el('div', { class: 'hub-media-bar hub-fs-sel' }, [selText, el('span', { class: 'hub-grow' }), saveBtn, renameBtn, deleteBtn, allBtn, clearBtn]);
 
@@ -162,7 +162,7 @@ UI.tab({
       UI.hubAsk({ t: 'fs.save', paths: names.map(join) });
       status.textContent = tr(names.length === 1 ? 'Saving {file} to {me}’s {folder}…' : 'Saving {count} items to {me}’s {folder}…', { file: names[0], count: names.length, me: UI.fill('{me}'), folder: UI.receivedName(UI.state) });
       chosen.clear();
-      paint();
+      mark();
     }
 
     // Chooses (on) or lets go of a row; with Shift, every row between it and the last one clicked too.
@@ -173,13 +173,13 @@ UI.tab({
       for (const n of names) if (on) chosen.add(n); else chosen.delete(n);
       anchor = name;
       confirmDelete = false;
-      paint();
+      mark();
     }
 
     function chooseAll() {
       for (const x of items) chosen.add(x.name);
       confirmDelete = false;
-      paint();
+      mark();
     }
 
     // Ctrl+A (⌘A) on this page chooses every row, unless typing in a field.
@@ -217,8 +217,12 @@ UI.tab({
         });
       }
       if (renaming !== it.name) { r.label.textContent = it.name; delete r.label.dataset.peer; } // a name as it is, braces too
+      // What's in a row out of sight isn't there for a screen reader either (content-visibility): the row says its name.
+      r.setAttribute('role', 'group');
+      r.setAttribute('aria-label', it.name);
       r.classList.add('hub-fs-row');
-      r.classList.toggle('chosen', chosen.has(it.name));
+      r.classList.toggle('chosen', check.checked);
+      rows.push({ name: it.name, el: r, check, on: check.checked });
       r.prepend(check, kindIcon(it.dir));
       if (renaming !== it.name) {
         UI.dragOut(r, () => ({ what: 'files', items: (chosen.has(it.name) ? items.filter((x) => chosen.has(x.name)) : [it]).map((x) => ({ path: join(x.name), size: x.size || 0, at: x.at || 0, dir: !!x.dir })) }),
@@ -227,7 +231,36 @@ UI.tab({
       return r;
     }
 
+    let rows = []; // the rows on screen: {name, el, check, on}
+    // What's chosen changed, not the files: only the rows it changed, in place. Making thousands of rows
+    // again took seconds for each tick, and the keyboard lost its place.
+    function mark() {
+      for (const r of rows) {
+        const on = chosen.has(r.name);
+        if (on === r.on) continue;
+        r.on = r.check.checked = on;
+        r.el.classList.toggle('chosen', on);
+      }
+      paintSel();
+    }
+
+    // A row out of sight is only as high as phonehub.css says until it's seen, and the real height differs a little by
+    // font and display. The same files again: as high as they were, or thousands of rows add up and the list jumps.
+    function heights() {
+      if (!rows.length) return () => {};
+      const css = getComputedStyle(rows[0].el);
+      const pad = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
+      const was = new Map(rows.map((r) => [r.name, r.el.getBoundingClientRect().height - pad]));
+      return () => {
+        for (const r of rows) {
+          const h = was.get(r.name);
+          if (h > 0) r.el.style.containIntrinsicHeight = `auto ${h}px`;
+        }
+      };
+    }
+
     function paint() {
+      const keep = heights();
       const parts = cwd ? cwd.split('/') : [];
       crumbs.replaceChildren(...[{ label: tr('Storage'), path: '' }].concat(parts.map((p, i) => ({ label: p, path: parts.slice(0, i + 1).join('/') })))
         .flatMap((c, i, all) => {
@@ -237,8 +270,15 @@ UI.tab({
           return i ? [el('span', { class: 'hub-crumb-sep', text: '›' }), b] : [b];
         }));
       upBtn.disabled = !cwd;
-      list.replaceChildren(...items.map(row));
+      rows = [];
+      const made = items.map(row);
+      keep();
+      list.replaceChildren(...made);
       if (!items.length) list.append(el('div', { class: 'hub-empty', text: asking === cwd ? tr('Loading…') : tr('This folder is empty') }));
+      paintSel();
+    }
+
+    function paintSel() {
       selBar.hidden = !chosen.size;
       selText.textContent = tr('{count} chosen', { count: chosen.size });
       saveBtn.setAttribute('data-literal', '');

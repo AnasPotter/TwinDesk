@@ -280,12 +280,23 @@
     return a;
   };
 
+  // A formatter is slow to make and a folder has thousands of dates: one is kept per language and shape. It would also
+  // keep the time zone it was made in, so it's told UTC and given the local time as if it were that.
+  const formats = new Map();
+  const format = (d, shape, options) => {
+    const locale = window.I18n ? window.I18n.locale : undefined;
+    const key = `${locale} ${shape}`;
+    if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }));
+    return formats.get(key).format(d.getTime() - d.getTimezoneOffset() * 60000);
+  };
   UI.clock = (ts) => {
     const d = new Date(ts);
+    if (isNaN(d)) return String(d); // format() would throw
     const now = new Date();
-    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(window.I18n ? window.I18n.locale : [], { hour: 'numeric', minute: '2-digit' });
-    if (now - d < 6 * 86400000) return d.toLocaleDateString(window.I18n ? window.I18n.locale : [], { weekday: 'short' });
-    return d.toLocaleDateString(window.I18n ? window.I18n.locale : [], { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+    if (d.toDateString() === now.toDateString()) return format(d, 'time', { hour: 'numeric', minute: '2-digit' });
+    if (now - d < 6 * 86400000) return format(d, 'weekday', { weekday: 'short' });
+    if (d.getFullYear() === now.getFullYear()) return format(d, 'day', { day: 'numeric', month: 'short' });
+    return format(d, 'year', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
   UI.duration = (s) => {

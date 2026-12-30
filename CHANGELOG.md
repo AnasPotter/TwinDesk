@@ -11,6 +11,9 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **Phone Files is quick in a big folder:** choosing a file, All and Done no longer make the whole list again, so they no longer take seconds with
+  thousands of files, and the keyboard keeps its place.
+
 ## Released
 
 ## 3.6.5
