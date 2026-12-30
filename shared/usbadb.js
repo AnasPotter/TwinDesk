@@ -6,9 +6,12 @@
 //   Linux   the same three numbers in /sys/bus/usb/devices/*/
 //   Windows a present device on a driver adb uses (WinUSB, Samsung's), from the registry
 // present() -> Promise<boolean>; cheap enough to ask every couple of seconds.
-// watch(helper): a helper that says when one is plugged in or out (the Mac's: usbWatch, UsbWatch.swift)
-// answers present() from then on, with no process started; usbadb.on('change', fn) hears of it at
-// once. Without one (an older helper, Windows, Linux), or while it restarts, present() asks as above.
+// watch(helper): a helper that says when one is plugged in or out (usbWatch: the Mac's UsbWatch.swift,
+// Windows' UsbWatch.cs) answers present() from then on, with no process started; usbadb.on('change', fn)
+// hears of it at once. Without one (an older helper, Linux), or while it restarts, present() asks as above.
+// Windows' is asked at every present(), its events only make it sooner: they come for the phone itself,
+// and its adb driver can start after that (UsbWatch.cs reads "none" then, and nothing follows). The
+// answer is a registry read in the helper, so asking starts no process either.
 'use strict';
 
 const fs = require('fs');
@@ -18,6 +21,7 @@ const { EventEmitter } = require('events');
 
 const events = new EventEmitter();
 let known = null; // true/false from a helper that watches; null: ask the system
+let askHelper = null; // Windows: the helper's answer now, a promise; null: none that knows usbWatch
 
 const run = (file, args) => new Promise((resolve) => {
   execFile(file, args, { timeout: 4000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, out) => resolve(err ? '' : String(out || '')));
@@ -59,12 +63,16 @@ const CHECK_MS = 30000; // the helper says none: the system is still asked this 
 let checked = 0;
 
 function present() {
+  if (askHelper) return askHelper().catch(ask); // not running, or too busy to answer: this once from the system
   if (known === true) return Promise.resolve(true);
   if (known === false) {
     if (Date.now() - checked < CHECK_MS) return Promise.resolve(false);
     checked = Date.now();
     return ask().then((yes) => {
-      if (yes && known === false) console.log('[usbadb] a phone on the cable the helper didn’t report');
+      if (yes && known === false) {
+        console.log('[usbadb] a phone on the cable the helper didn’t report');
+        known = null; // it missed one: the system from now on, or the next poll would call the phone unplugged
+      }
       return yes;
     });
   }
@@ -79,12 +87,27 @@ function ask() {
 }
 
 function watch(helper) {
+  const set = (yes) => {
+    const was = known;
+    known = yes;
+    if (was !== known) events.emit('change', known);
+  };
+  const query = (ms) => helper.request('usbWatch', {}, ms).then((r) => !!r.present);
+  // Every present() asks, so nothing hangs on 'ready': with Full KVM's service connected, our own
+  // helper's isn't passed on when it starts again (shared/fullkvm/route.js).
+  const each = () => query(2000).then((yes) => { set(yes); return yes; }, (e) => {
+    if (/unknown command/.test(e.message)) askHelper = null; // an older helper: the system, until another starts
+    throw e;
+  });
   const arm = () => {
-    helper.request('usbWatch', {}, 5000).then((r) => {
-      const was = known;
-      known = !!r.present;
+    if (process.platform === 'win32') {
+      askHelper = each;
+      each().catch(() => {});
+      return;
+    }
+    query(5000).then((yes) => {
       checked = Date.now();
-      if (was !== known) events.emit('change', known);
+      set(yes);
     }).catch(() => { known = null; }); // an older helper: ask the system
   };
   helper.on('event', (name, ev) => {
