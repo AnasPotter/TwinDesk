@@ -11,6 +11,9 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **TwinDesk Web: many files sent at once** to a phone no longer hold up the computer or freeze the phone's page: the conversation is saved once and
+  its list made again once, not for every file.
+
 ## Released
 
 ## 3.6.5

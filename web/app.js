@@ -643,9 +643,9 @@
       case 'clip': S.clip = { text: m.text || '', at: m.at, from: m.from, history: m.history || S.clip.history }; refresh('clipboard', 'overview'); if (copyWant) copyLatest(); break;
       case 'chat.all': S.chat = m.items || []; if (load().dropSeen === undefined) dropSeen(); refresh('files', 'drop', 'overview'); break;
       case 'chat.add':
-        S.chat.push(m.item);
+        S.chat.push(m.item); // at once: only its painting waits
         if (m.item.from === 'pc' && !document.hidden && cur !== 'drop' && cur !== 'files') toast(m.item.file ? tr('{name} sent {file}', { name: pcName(), file: m.item.file.name }) : `${pcName()}: ${String(m.item.text).slice(0, 60)}`);
-        refresh('files', 'drop', 'overview');
+        chatSoon();
         break;
       case 'chat.state': {
         const x = S.chat.find((i) => i.id === m.id);
@@ -989,6 +989,10 @@
     if (!more && (ids.includes(cur) || cur === 'overview' || cur === 'activity')) renderPage();
     if (ids.some((i) => ['notifications', 'receive', 'camera', 'sound', 'background'].includes(i))) renderNav();
   }
+  // Many files sent at once come as a message each: their lists are made again once for all that came.
+  // A timer, not a frame: it still runs (once a second) with the page out of sight.
+  let chatT = null;
+  const chatSoon = () => { if (!chatT) chatT = setTimeout(() => { chatT = null; refresh('files', 'drop', 'overview'); }, 60); };
   function render() { renderTop(); renderNav(); renderPage(); }
   const offlineNote = () => note(S.conn === 'paused' ? (S.paused === 'computer' ? tr('Disconnected on {name}. Still paired: Connect when you want it back.', { name: pcName() }) : tr('Disconnected. Still paired: Connect when you want it back.')) : S.conn === 'offline' ? tr('{name} is not reachable. Make sure TwinDesk is open on it and both devices are on the same network.', { name: pcName() }) : tr('Connecting to {name}…', { name: pcName() }), 'warn');
   const needOnline = () => { if (online()) return true; toast(tr('Not connected to {name}', { name: pcName() })); return false; };
