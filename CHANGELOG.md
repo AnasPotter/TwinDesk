@@ -11,8 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
-- **An idle connection finds a computer that changed networks within seconds,** not minutes: after it moves to another Wi-Fi or gets a
-  new address, its clipboard, notifications and files reach the other computer again.
+- **An idle connection usually notices within seconds that the computer it is connected to changed networks,** not after
+  minutes: it no longer shows Connected while that computer’s clipboard and notifications go nowhere.
 
 ## Released
 
