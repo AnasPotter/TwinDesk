@@ -29,7 +29,7 @@ const I18n = require('../shared/i18n.js');
 let i18n = I18n.create('en');
 const t = (...args) => i18n.t(...args);
 const store = require('./store');
-const { Discovery, interfaces, isIPv4, ipToInt } = require('./discovery');
+const { Discovery, interfaces, recentInterfaces, forgetInterfaces, isIPv4, ipToInt } = require('./discovery');
 const Link = require('./link');
 const Peer = require('./peer');
 const { Server } = require('./server');
@@ -276,6 +276,7 @@ function start() {
 
   discovery = new Discovery({ ...device, rc: true }); // a paired Android may come back by itself after a long drop (#266)
   discovery.on('change', pushState);
+  require('electron').powerMonitor.on('resume', forgetInterfaces); // woken on another network, maybe
   discovery.on('invite', (d) => {
     // Connect on this computer in our host's list: back to it, taking the session over.
     // A phone connected here (or about to come back) goes first, as with Take over here: it would
@@ -1666,7 +1667,7 @@ function buildState() {
     peer: peerView(),
     found: discovery.list(),
     discovery: { ...discovery.status },
-    addresses: ownAddresses(),
+    addresses: ownAddresses(recentInterfaces()), // with every push
     stream: { ...screen.state, remote: screen.remote, watching: screen.sentAccept === true },
     wake: wake.view(),
     macInput: screen.macInput, // the Mac's "Receive input" switch
@@ -1769,12 +1770,12 @@ const qrKnows = (nonce) => !!qrPair && typeof nonce === 'string' && nonce === qr
 // (Copy takes the first one).
 // The address the other computer can reach comes first (Overview shows only that one):
 // on the peer's network, then physical adapters, never a VPN / Hyper-V / WSL adapter if avoidable.
-function ownAddresses() {
+function ownAddresses(list = interfaces()) {
   const peer = String(link.snapshot().link.address || '').replace(/^::ffff:/, '');
   const onPeerNet = (i) => isIPv4(peer) && ((ipToInt(i.address) ^ ipToInt(peer)) & ipToInt(i.netmask)) === 0;
   const virt = /vEthernet|Hyper-V|WSL|VirtualBox|VMware|Loopback|tun|tap|TAP|VPN|WireGuard|Tailscale|ZeroTier|OpenVPN|Npcap|Bluetooth/i;
   const rank = (i) => (onPeerNet(i) ? 0 : virt.test(i.name) ? 4 : /^Ethernet/i.test(i.name) ? 1 : /^Wi-?Fi/i.test(i.name) ? 2 : 3);
-  return interfaces().sort((a, b) => rank(a) - rank(b)).map((i) => i.address);
+  return list.slice().sort((a, b) => rank(a) - rank(b)).map((i) => i.address);
 }
 
 // KVM mode changed: Monitor 2 stops/starts sending input, and the UI updates.

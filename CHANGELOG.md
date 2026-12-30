@@ -11,6 +11,9 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **Windows: less work while connected and while files arrive.** TwinDesk no longer lists the PC's network adapters again for every small update, so
+  many small files are received sooner.
+
 ## Released
 
 ## 3.6.5

@@ -3,7 +3,7 @@
 // beacon to every broadcast address, answers probes, sends probes, takes invites, and keeps the
 // list of other TwinDesk computers nearby (Macs, PCs, Linux).
 //
-// Events: 'change' (found list or status changed); 'invite' (device): a Mac asked us to connect.
+// Events: 'change' (found list, status or our own networks changed); 'invite' (device): a Mac asked us to connect.
 'use strict';
 
 const dgram = require('dgram');
@@ -46,7 +46,7 @@ function orderRoutes(routes, prefer) {
   return list;
 }
 
-// Non-internal IPv4 interfaces: [{name, address, netmask, broadcast}]
+// Non-internal IPv4 interfaces: [{name, address, netmask, broadcast}], as they are now.
 function interfaces() {
   const out = [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) {
@@ -57,8 +57,21 @@ function interfaces() {
       out.push({ name, address: i.address, netmask: i.netmask, broadcast: intToIp(bc) });
     }
   }
+  recent = { at: Date.now(), list: out.slice() };
   return out;
 }
+
+// The same from the last look, for what runs all the time (each state push, each beacon heard):
+// Windows takes about 10 ms to list its adapters, and the app waits for it. Every look renews it, so
+// with our own beacons it is BEACON_MS old at most. Not to be sorted in place.
+const RECENT_MS = 5000;
+let recent = null;
+function recentInterfaces() {
+  const age = recent ? Date.now() - recent.at : -1;
+  return age >= 0 && age < RECENT_MS ? recent.list : interfaces();
+}
+// The network may have changed: the next one looks again.
+function forgetInterfaces() { recent = null; }
 
 const isIPv4 = (s) => /^(\d{1,3})(\.\d{1,3}){3}$/.test(s) && s.split('.').every((o) => Number(o) < 256);
 
@@ -103,6 +116,8 @@ class Discovery extends EventEmitter {
     this.timers = [];
     this.sendErrors = new Set();
     this.extras = []; // Bluetooth (blepipe.js BleHost, BleGuest): devices near but not on this network, {list(), invite?(id)}
+    this.nics = ''; // our adapters at the last beacon
+    this.on('change', forgetInterfaces); // first, so whoever hears it after us sees the adapters of now
   }
 
   start() {
@@ -244,7 +259,12 @@ class Discovery extends EventEmitter {
   }
 
   _targets() {
-    const t = new Set(interfaces().map((i) => i.broadcast));
+    const list = interfaces();
+    const nics = JSON.stringify(list);
+    const moved = this.nics && this.nics !== nics;
+    this.nics = nics;
+    if (moved) this.emit('change'); // another network: a state sent since the last beacon had the old addresses
+    const t = new Set(list.map((i) => i.broadcast));
     for (const gw of defaultGateways()) t.add(gw);
     t.add('255.255.255.255');
     return t;
@@ -292,7 +312,7 @@ class Discovery extends EventEmitter {
     const now = Date.now();
     const routes = new Map(old ? old.routes : []);
     const added = !routes.has(rinfo.address);
-    const nic = adapterFor(rinfo.address);
+    const nic = adapterFor(rinfo.address, added ? interfaces() : recentInterfaces()); // a new route may be on a network we just joined
     routes.set(rinfo.address, { address: rinfo.address, via: nic ? nic.name : '', local: nic ? nic.address : '', lastSeen: now });
     const d = {
       id: m.id,
@@ -332,4 +352,4 @@ class Discovery extends EventEmitter {
   }
 }
 
-module.exports = { Discovery, interfaces, isIPv4, ipToInt, sameNet, adapterFor, orderRoutes };
+module.exports = { Discovery, interfaces, recentInterfaces, forgetInterfaces, isIPv4, ipToInt, sameNet, adapterFor, orderRoutes };
