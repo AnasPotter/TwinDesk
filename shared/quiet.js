@@ -25,6 +25,7 @@
 //                            the input partner's link, where the hold is per link, not 'kvm'). quiet: use
 //                            ping/dead from here; else the site's own rule, with rx (its last-heard time,
 //                            raised past a quiet spell).
+//   moved(ws, at, seen, now) link.js only, after a quiet tick: where discovery sees the host now.
 'use strict';
 
 const ACTIVE_MS = 15000;
@@ -109,6 +110,23 @@ function sent(ws, msg) {
   if (ws && ws.quietSince && counts(msg) && !ws.quietProbe) ws.quietProbe = Date.now();
 }
 
+// The host of a quiet link is seen (discovery's entry) at other addresses than `at`, this socket's: it may
+// have moved, and its side can't say so on a dead socket, so a probe asks, not the ping minutes from now.
+// Still beaconing from `at` too: not moved. Once per new address, and MOVED_MS apart at least (a later one
+// waits): anyone can send a beacon, and Linux's discovery flips between a computer's two addresses.
+const MOVED_MS = QUIET_PING_MS;
+function moved(ws, at, seen, now) {
+  if (!ws.quietSince || !seen || !seen.lastSeen || String(seen.address).startsWith('ble:')) return; // no lastSeen: an address someone told us
+  const all = seen.routes || (seen.addrs ? [...seen.addrs.values()] : []); // Windows, Mac; Linux keeps the last one
+  const to = seen.address === at || all.some((r) => r.address === at) ? at : seen.address;
+  if (to === (ws.quietSeen || at)) return;
+  if (to !== at) {
+    if (ws.quietProbe || now - (ws.quietMoved || 0) < MOVED_MS) return;
+    ws.quietProbe = ws.quietMoved = now;
+  }
+  ws.quietSeen = to;
+}
+
 // Debug › Verbose log (shared/applog.js v()): 'link', a socket that has heard nothing for over STALL_MS
 // (each second while it lasts: 11-25's links died 4 s after connecting); 'quiet', probes and closes.
 const STALL_MS = 2000;
@@ -178,7 +196,7 @@ function watchPower() {
 
 module.exports = {
   ACTIVE_MS, QUIET_PING_MS, QUIET_TIMEOUT_MS, PROBE_MS, T_IDLE,
-  setKeep, keep: keeping, use, hold, wake, silence, onChange, seen, sent, tick, watchPower,
+  setKeep, keep: keeping, use, hold, wake, silence, onChange, seen, sent, moved, tick, watchPower,
   // Debug › status (shared/meshdebug.js): what holds the links busy here, keep pinging, the last wake.
   state: () => ({ holds: [...holds], keep: keeping(), wokeAt }),
   _reset() { holds.clear(); listeners.clear(); keep = false; keepFn = null; wokeAt = 0; },
