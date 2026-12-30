@@ -65,12 +65,13 @@ async function oneWay(a, b, entries, look) {
   }
   return pulls;
 }
+const same = (d) => JSON.stringify(Object.entries(files(d)).map(([n, text]) => [n.normalize('NFC'), text]).sort());
 async function settle(a, b) {
   for (let i = 0; i < 8; i++) {
     await a.scan();
     await b.scan();
     const n = (await oneWay(a, b, a.entries(), false)).length + (await oneWay(b, a, b.entries(), false)).length;
-    if (!n && JSON.stringify(Object.entries(files(a)).sort()) === JSON.stringify(Object.entries(files(b)).sort())) return;
+    if (!n && same(a) === same(b)) return;
   }
   throw new Error('never settled: ' + JSON.stringify([files(a), files(b)]));
 }
@@ -131,6 +132,29 @@ const THERE = {
     assert.ok(has(b, 'mine'), `a new file here ${when} a merge: still here`);
     await settle(a, b);
     assert.ok(has(b, 'mine') && has(b, 'theirs'), 'both are kept');
+    await a.stop();
+    await b.stop();
+  }
+
+  // Deleted here as a Mac writes the name (é in two), then made again on both with é as one: a conflict
+  // copy, not both spellings side by side and a new version at each round.
+  {
+    const a = device('aaa'), b = device('bbb');
+    await a.start();
+    await b.start();
+    const [nfc, nfd] = ['NFC', 'NFD'].map((f) => 'caf\u00e9.txt'.normalize(f));
+    write(b, nfd, 'base');
+    await settle(a, b);
+    fs.rmSync(file(b, nfd));
+    await settle(a, b);
+    clock += 60000;
+    write(a, nfc, 'theirs', 5000);
+    await a.scan();
+    write(b, nfc, 'mine', 6000);
+    await oneWay(a, b, [a.index.get(nfc)], false);
+    await settle(a, b);
+    assert.ok(has(b, 'mine') && has(b, 'theirs'), 'both are kept');
+    assert.strictEqual(Object.keys(files(b)).filter((n) => n.normalize('NFC') === nfc).length, 1, 'one file of that name');
     await a.stop();
     await b.stop();
   }

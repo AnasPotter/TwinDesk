@@ -507,8 +507,12 @@ class Drive extends EventEmitter {
       return real.endsWith('/' + rel);
     } catch (e) {
       if (e.code !== 'ENOENT' || (L && !L.d)) return false;
-      const nfd = rel.normalize('NFD'); // there under its other normalization, not seen yet
-      return nfd === rel || !(await fsp.lstat(path.join(this.folder, ...nfd.split('/'))).catch(() => null));
+      // There under its other normalization, not seen yet (what was seen last, disk's name, may be gone).
+      for (const name of new Set([rel, rel.normalize('NFD')])) {
+        const at = path.join(this.folder, ...name.split('/'));
+        if (at !== abs && await fsp.lstat(at).catch(() => null)) return false;
+      }
+      return true;
     }
   }
 
