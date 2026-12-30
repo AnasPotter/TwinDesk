@@ -514,7 +514,7 @@ namespace MacShare
             {
                 if (e.State < 0 || s.CancelRequested) throw new COMException("transfer failed", E_FAIL);
                 long have = 0;
-                try { have = new FileInfo(e.Temp).Length; } catch (Exception) { }
+                try { have = new FileInfo(e.Temp).Length; } catch (Exception) { /* not offered yet: main makes it then */ }
                 if (e.State == 0) have = Math.Min(have, e.Size - 1); // the end waits for the check
                 if (have > pos)
                 {
