@@ -183,21 +183,43 @@ assert.ok(r.got.items.some((x) => x.gone), 'told');
   w.close();
 }
 
-// Files deleted on the phone, then more: by what it knows it is over full, though it has room. A text older
-// than all of it (from a device that was away) arrives, once. Really full, it is sent nothing.
-for (const cleared of [0, 3, 20]) {
+// Files deleted on the phone: the computer doesn't know, and by what it knows a text and a file older than
+// all of it (from a device that was away) don't fit. They go, and nothing goes twice; under, at and over the cap,
+// and also when the phone really is full, or a file on the way is gone from the disk.
+for (const [files, cleared] of [[20, 20], [19, 19], [21, 21], [30, 30], [20, 3], [30, 3], [30, 0]]) {
   const w = pair();
-  w.file('pc', 50);
-  const first = w.pc.items[0].at;
-  for (let i = 0; i < 20; i += 1) w.file('pc', 50);
-  for (const x of w.phone.items.slice(20 - cleared)) w.phone.del(x.id, false);
-  for (let i = 0; i < 10; i += 1) w.file('pc', 50);
   w.up = false;
-  w.pc.heard(T.MSG, { item: { id: 'late-item-0002', from: 'other', at: first - 1, to: '*', text: 'late' } }, 'other');
+  const first = w.clock;
+  w.clock += 1000;
+  w.up = true;
+  for (let i = 0; i < files; i += 1) w.file('pc', 50);
+  for (const x of w.phone.items.slice(Math.max(0, w.phone.items.length - cleared))) w.phone.del(x.id, false);
+  if (cleared) w.file('pc', 50);
+  w.up = false;
+  const late = (id, at, o) => w.pc.heard(T.MSG, { item: { id, from: 'other', at, to: '*', ...o } }, 'other');
+  const name = files + ' files, ' + cleared + ' deleted there';
+  const data = Buffer.alloc(30, 1).toString('base64');
+  late('late-item-0002', first + 1, { file: { name: 'gone.bin', size: 30, mime: '', data } });
+  late('late-item-0003', first + 2, { text: 'late' });
+  late('late-item-0004', first + 3, { file: { name: 'f.bin', size: 30, mime: '', data } });
+  mem.delete(path.join(w.pc.root, 'files', 'late-item-0002', 'gone.bin'));
+  w.again();
+  if (cleared === files) for (const id of ['late-item-0003', 'late-item-0004']) assert.ok(w.phone.byId.has(id), name + ': ' + id);
+  w.again(); // a file that went when it was full comes back, now that there is room
+  nothing(w, name);
+  w.close();
+}
+
+// The app started again: it can't tell what the phone threw away from what it missed, so what may fit goes
+// once more, never more than the phone keeps, then nothing.
+{
+  const w = pair();
+  for (let i = 0; i < 60; i += 1) w.file('pc', 50);
+  nothing(w, 'before');
+  w.pc.offered.clear();
   const r1 = w.again();
-  assert.strictEqual(r1.bytes, 0);
-  if (cleared) assert.ok(w.phone.byId.has('late-item-0002'), 'the late text');
-  nothing(w, 'a late text, cleared: ' + cleared);
+  assert.ok(r1.bytes > 0 && r1.bytes <= CAP);
+  nothing(w, 'started again');
   w.close();
 }
 

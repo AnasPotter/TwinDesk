@@ -11,7 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
-- **Drop no longer sends a phone the same files again** each time it reconnects, once the conversation holds more than the 100 MB a phone keeps.
+- **Drop no longer sends a phone the same files again** each time it reconnects, once the conversation holds more than the 100 MB a phone keeps: at most
+  once each time the app runs.
 
 ## Released
 

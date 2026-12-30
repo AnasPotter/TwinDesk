@@ -22,8 +22,9 @@
 //             first), on link up and whenever the phone asks (its Drop page opened)
 //   item: {id, from, name, os, at, to: '*' | device id, text?, file?: {name, size, mime, data (base64)}}
 // A phone (leaf) is sent only what it may see: to everyone, to it, or from it, and on drop.hi only what
-// it has room for (it keeps less than a computer, and would lack again what it threw away). Older apps
-// ignore drop.*.
+// it has room for (it keeps less than a computer, and would lack again what it threw away). What it deleted
+// for itself isn't known here, so what may still fit goes once each time the app runs. Older apps ignore
+// drop.*.
 //
 // settings().drop: {on (default true), blocked: {id: name}}: a blocked device's messages aren't shown or
 // announced here (a computer still passes them on, as it does the others' private ones). Off: drop.* is
@@ -106,6 +107,7 @@ class DropRoom extends EventEmitter {
     this.items = null; // loaded on first use
     this.upAt = new Map(); // id -> when its link came up
     this.heardAt = new Map(); // id -> when it last said something: it has Drop on (offFor)
+    this.offered = new Map(); // phone id -> the ids it was sent since the app started (_fits)
     this.byId = new Map();
     this.k = 0; // local arrival counter: unread = theirs with k > read
     this.readK = 0;
@@ -214,8 +216,14 @@ class DropRoom extends EventEmitter {
   _flood(msg, except, x) {
     for (const id of this.neighbors()) {
       if (id === except || id === this.self || !this._canSee(id, x)) continue;
-      this.send(id, msg);
+      if (this.send(id, msg) !== false && this.isLeaf(id)) this._offer(id).add(x.id);
     }
+  }
+
+  // The items a phone was sent since the app started.
+  _offer(id) {
+    if (!this.offered.has(id)) this.offered.set(id, new Set());
+    return this.offered.get(id);
   }
 
   // ---- the links ----
@@ -295,10 +303,9 @@ class DropRoom extends EventEmitter {
     const room = this.items.filter((x) => have.has(x.id) ? this._canSee(id, x) : send.has(x) && (x.gone || x.from !== id));
     const weigh = (x) => (x.file ? x.file.size || 0 : x.had || 0);
     const holds = (x) => have.has(x.id) && !send.has(x) && !buried.has(x.id);
-    // More than it can hold: it deleted some of those files for itself, and has room we can't tell.
-    const unsure = room.reduce((a, x) => a + (holds(x) ? weigh(x) : 0), 0) > this.leafBytes;
-    // Its oldest; when unsure its oldest file, as a text may have come to it late, after older files went.
-    const oldest = room.findIndex((x) => have.has(x.id) && (!unsure || weigh(x)));
+    const oldest = room.findIndex((x) => have.has(x.id));
+    const offered = this._offer(id);
+    for (const x of offered) if (!this.byId.has(x)) offered.delete(x);
     const out = [];
     const dels = [];
     let held = 0; // bytes of what it has
@@ -318,11 +325,13 @@ class DropRoom extends EventEmitter {
       // its oldest (never trimmed there, so missed) is held back only when the missed ones alone fill it.
       full = full || room.length - i > this.leafKeep || fresh > this.leafBytes;
       packed = packed || (i < oldest && fresh + held > this.leafBytes);
-      // A text weighs nothing, so the phone keeps it either way: it goes when we can't tell.
-      if (!full && (!packed || (unsure && !size))) out.push(x);
+      if (full) offered.add(x.id); // what's newer fills it: not when that has arrived either
+      else if (!packed || !offered.has(x.id)) out.push(x);
     }
     const first = dels.slice(0, MAX_ANSWER);
-    return [...first, ...out.slice(0, MAX_ANSWER - first.length).reverse()];
+    const rest = out.slice(0, MAX_ANSWER - first.length).reverse();
+    for (const x of rest) offered.add(x.id);
+    return [...first, ...rest];
   }
 
   // An item from a link: kept and passed on the first time. True when the room changed.
