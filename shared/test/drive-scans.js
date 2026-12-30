@@ -135,6 +135,41 @@ const THERE = {
     await b.stop();
   }
 
+  // Edited on both, theirs the later, and ours deleted here since, not seen yet: theirs just comes. (There is
+  // nothing to keep as a conflict copy, and trying to must not stop the rest of the merge.)
+  {
+    const b = device('bbb');
+    await b.start();
+    write(b, 't.txt', 'mine', 9000);
+    await b.scan();
+    fs.rmSync(file(b, 't.txt'));
+    const theirs = { p: 't.txt', s: 6, m: clock, h: 'c'.repeat(64), d: false, v: { aaa: 1 }, by: 'aaa' };
+    const pulls = await b.merge([theirs, { ...theirs, p: 'next.txt' }], 'aaa', null, false);
+    assert.deepStrictEqual(pulls.map((p) => p.p), ['t.txt', 'next.txt']);
+    await b.stop();
+  }
+
+  // Changed here right after it was looked at: what is about to be done checks once more.
+  for (const [t, there] of Object.entries(THERE)) {
+    const a = device('aaa'), b = device('bbb');
+    await a.start();
+    await b.start();
+    write(a, 't.txt', 'base');
+    await settle(a, b);
+    clock += 60000;
+    there(a);
+    await a.scan();
+    const look = b._asIndexed;
+    if (look) b._asIndexed = async function (...x) { const r = await look.apply(this, x); b._asIndexed = look; HERE.edit.do(b); return r; };
+    else HERE.edit.do(b);
+    await oneWay(a, b, [a.index.get('t.txt')], false);
+    assert.ok(has(b, 'mine, edited'), `edited here right after the look, ${t} there: still here`);
+    await settle(a, b);
+    assert.ok(has(b, 'mine, edited'), 'and in the end');
+    await a.stop();
+    await b.stop();
+  }
+
   // Still being written here: left alone, and said to be left for later.
   {
     const a = device('aaa'), b = device('bbb');
