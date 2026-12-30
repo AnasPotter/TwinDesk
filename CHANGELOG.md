@@ -11,6 +11,9 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **Smoother pointer from Windows with a fast mouse:** with a 500 Hz or faster mouse, the pointer on the other computer now moves about 450 times
+  a second instead of about 70, and stops right when your hand does.
+
 ## Released
 
 ## 3.6.5

@@ -3,7 +3,8 @@
 // MoveApply and LaneDriven do for moves, with the same timings, so a native peer and a JS peer behave
 // alike. One thread: recv with a 1 ms timeout drives the throttle, the tail resends and the pings while
 // this side drives or is active; otherwise it sleeps until its next deadline (a ping), at most WAIT_MAX,
-// and whatever needs it sooner (a session, driving) wakes it at once (wake()).
+// and whatever needs it sooner (a session, driving) wakes it at once (wake()). Windows ends that 1 ms wait
+// only at its clock's next tick (up to 15.6 ms), so there a throttled move has a timer of its own (gap.rs).
 // td_move runs on the event tap's thread: a short lock and a send, never a wait.
 
 use crate::wire::*;
@@ -231,6 +232,44 @@ impl Lane {
             None => return,
         };
         self.send(MOVE, &encode_move(&m));
+    }
+
+    /// A move while driving: at once, or MOVE_GAP after the last one (move_due), always the newest totals.
+    fn move_by(&mut self, now: Instant, dx: f64, dy: f64) -> Option<(bool, Move)> {
+        let s = self.sess.as_mut()?;
+        if s.drive_route == 0 {
+            return None;
+        }
+        s.mn += 1;
+        s.cx += dx;
+        s.cy += dy;
+        let m = Move { route: s.drive_route, mn: s.mn, es: s.es, cx: s.cx, cy: s.cy };
+        if !s.up {
+            return Some((false, m));
+        }
+        s.mv = Some(m);
+        match s.move_at {
+            Some(at) if now.duration_since(at) < MOVE_GAP => {
+                if s.move_due.is_none() {
+                    s.move_due = Some(at + MOVE_GAP);
+                    #[cfg(windows)]
+                    crate::gap::arm(at + MOVE_GAP - now);
+                }
+            }
+            _ => self.flush_move(now), // also one that waited past its time: nothing else may have sent it yet
+        }
+        Some((true, m))
+    }
+
+    /// The throttled move, if its time has come; else how long it still has (None: nothing waits).
+    #[cfg(any(windows, test))]
+    fn flush_due(&mut self, now: Instant) -> Option<Duration> {
+        let due = self.sess.as_ref()?.move_due?;
+        if now < due {
+            return Some(due - now);
+        }
+        self.flush_move(now);
+        None
     }
 
     fn send_events(&mut self) {
@@ -609,35 +648,13 @@ pub fn drive_reset_lane(id: u32, route: u32) {
 
 /// A move while driving: (sent on the lane, the totals). None: not driving on a lane (as always).
 pub fn move_by(dx: f64, dy: f64) -> Option<(bool, Move)> {
-    with(DRIVE.load(Ordering::SeqCst), |l, _| {
-        let now = Instant::now();
-        let (up, m, flush_now) = {
-            let s = l.sess.as_mut()?;
-            if s.drive_route == 0 {
-                return None;
-            }
-            s.mn += 1;
-            s.cx += dx;
-            s.cy += dy;
-            let m = Move { route: s.drive_route, mn: s.mn, es: s.es, cx: s.cx, cy: s.cy };
-            if !s.up {
-                return Some((false, m));
-            }
-            s.mv = Some(m);
-            let mut flush_now = false;
-            if s.move_due.is_none() {
-                match s.move_at {
-                    Some(at) if now.duration_since(at) < MOVE_GAP => s.move_due = Some(at + MOVE_GAP),
-                    _ => flush_now = true,
-                }
-            }
-            (true, m, flush_now)
-        };
-        if flush_now {
-            l.flush_move(now);
-        }
-        Some((up, m))
-    })
+    with(DRIVE.load(Ordering::SeqCst), |l, _| l.move_by(Instant::now(), dx, dy))
+}
+
+/// gap.rs's timer went: Lane::flush_due on the lane that drives.
+#[cfg(windows)]
+pub(crate) fn flush_due() -> Option<Duration> {
+    with(DRIVE.load(Ordering::SeqCst), |l, _| l.flush_due(Instant::now()))
 }
 
 /// A click, key, wheel or gesture while driving: its event number and fence (where the moves took the
@@ -771,3 +788,113 @@ pub fn hold(on: bool) { hold_lane(0, on) }
 pub fn fence_apply(route: u32, mn: u32, cx: f64, cy: f64) -> Option<(f64, f64)> { fence_apply_lane(0, route, mn, cx, cy) }
 pub fn done(es: u32) { done_lane(0, es) }
 pub fn counts() -> (u64, u64) { counts_lane(0) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A lane that's up and drives, with no thread of its own: only what the test calls sends. Its
+    // packets go to the socket returned.
+    fn driving() -> (Lane, UdpSocket) {
+        let to = UdpSocket::bind("127.0.0.1:0").unwrap();
+        to.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut l = Lane::new();
+        l.loss = 0.0;
+        l.sock = Some(Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()));
+        let peer = to.local_addr().unwrap();
+        l.sess = Some(Session {
+            keys: derive_keys(&[7; 32], "host"), peer, qos: None, seq: 0, win: ReplayWindow::new(), up: true, rtt_ms: 0.0,
+            rtt_told: None, last_pong: None, ping_every: PING_ACTIVE, next_ping: Instant::now() + Duration::from_secs(3600),
+            drive_route: 1, mn: 0, cx: 0.0, cy: 0.0, es: 0, mv: None, move_at: None, move_due: None, move_tails: vec![],
+            events: VecDeque::new(), event_tails: vec![],
+            d_route: 0, speed: 1.0, hold: false, held_d: (0.0, 0.0), ma_mn: 0, ma_cx: 0.0, ma_cy: 0.0, done: 0, held: None, early: None,
+        });
+        (l, to)
+    }
+
+    fn got(to: &UdpSocket) -> Move {
+        let mut b = [0u8; 2048];
+        let n = to.recv(&mut b).unwrap();
+        let (typ, _, body) = open(&derive_keys(&[7; 32], "guest").rx, &b[..n]).unwrap();
+        assert_eq!(typ, MOVE);
+        decode_move(&body).unwrap()
+    }
+
+    // One second of a mouse at hz, on a clock of the test's own, while the lane thread never gets to
+    // run (Windows' 15.6 ms ticks, a busy computer): the moves themselves keep the pace, never faster
+    // than one per MOVE_GAP, and what the other side adds up is every move made.
+    #[test]
+    fn moves_keep_the_pace_alone() {
+        for (hz, least) in [(125u64, 125u64), (500, 499), (1000, 499), (8000, 499)] {
+            let (mut l, to) = driving();
+            let t0 = Instant::now();
+            let (mut at, mut sent, mut es) = (None::<Instant>, 0, 0);
+            let mut last = Move { route: 1, mn: 0, es: 0, cx: 0.0, cy: 0.0 };
+            for i in 0..hz {
+                let now = t0 + Duration::from_nanos(i * 1_000_000_000 / hz);
+                if i % 50 == 49 {
+                    es += 1; // a click between two moves (fence())
+                    l.sess.as_mut().unwrap().es = es;
+                }
+                let (up, m) = l.move_by(now, 1.0, -2.0).unwrap();
+                assert!(up);
+                assert_eq!((m.mn as u64, m.es, m.cx, m.cy), (i + 1, es, (i + 1) as f64, -2.0 * (i + 1) as f64));
+                if l.sent != sent {
+                    assert_eq!(l.sent, sent + 1, "{hz} Hz: one packet at a time");
+                    assert!(at.map_or(true, |t| now - t >= MOVE_GAP), "{hz} Hz: two moves within MOVE_GAP");
+                    (at, sent) = (Some(now), l.sent);
+                    let g = got(&to);
+                    assert_eq!(g, m, "{hz} Hz: the newest totals");
+                    assert!(g.mn > last.mn && g.es >= last.es);
+                    last = g;
+                }
+            }
+            assert!((least..=500).contains(&sent), "{hz} Hz: {sent} packets in a second");
+            // The last one waits for its time, and goes then, once.
+            let end = at.unwrap() + MOVE_GAP;
+            if last.mn as u64 != hz {
+                assert!(l.flush_due(end - Duration::from_micros(1)).is_some());
+                assert_eq!(l.sent, sent);
+                assert_eq!(l.flush_due(end), None);
+                last = got(&to);
+            }
+            assert_eq!((last.mn as u64, last.cx, last.cy), (hz, hz as f64, -2.0 * hz as f64));
+            let n = l.sent;
+            assert_eq!(l.flush_due(end + MOVE_GAP), None);
+            assert_eq!(l.sent, n);
+        }
+    }
+
+    // The link drops with a move waiting: nothing is counted twice or lost from the totals, and
+    // the first move once it's back has all of them.
+    #[test]
+    fn down_while_moving() {
+        let (mut l, to) = driving();
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        l.move_by(t, 1.0, 1.0);
+        l.move_by(ms(1), 1.0, 1.0);
+        assert_eq!(got(&to).mn, 1);
+        l.sess.as_mut().unwrap().up = false;
+        let (up, m) = l.move_by(ms(5), 1.0, 1.0).unwrap();
+        assert_eq!((up, m.mn, m.cx), (false, 3, 3.0)); // the caller sends it on the session
+        l.sess.as_mut().unwrap().up = true;
+        l.move_by(ms(9), 1.0, 1.0);
+        assert_eq!((l.sent, got(&to)), (2, Move { route: 1, mn: 4, es: 0, cx: 4.0, cy: 4.0 }));
+    }
+
+    // gap.rs: with no lane thread and no other move, the timer alone sends the one that waits.
+    #[cfg(windows)]
+    #[test]
+    fn the_timer_sends_the_last_move() {
+        let (l, to) = driving();
+        let id = 0xF00D;
+        lanes().lock().unwrap().insert(id, Arc::new(Mutex::new(l)));
+        DRIVE.store(id, Ordering::SeqCst);
+        move_by(1.0, 0.0);
+        move_by(1.0, 0.0);
+        assert_eq!(got(&to).mn, 1);
+        assert_eq!(got(&to), Move { route: 1, mn: 2, es: 0, cx: 2.0, cy: 0.0 });
+        close_lane(id);
+    }
+}
