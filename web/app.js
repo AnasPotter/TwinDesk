@@ -1955,11 +1955,12 @@
       x.from === 'pc' ? saveBtn(x) : el('span', { class: 'muted', text: '✓' }),
     ]);
     const ext = el('span', { class: 'ext', text: (x.file.name.split('.').pop() || 'file').slice(0, 4) });
-    if (isImage(x.file.name) && !/heic$/i.test(x.file.name)) ext.replaceChildren(el('img', { src: fileUrl(x, true), alt: '', loading: 'lazy', onerror: function () { this.remove(); } }));
+    if (isImage(x.file.name) && !/heic$/i.test(x.file.name)) ext.replaceChildren(el('img', { src: thumbUrl(x), alt: '', loading: 'lazy', onerror: function () { this.remove(); } }));
     r.prepend(ext);
     return r;
   }
   const fileUrl = (x, view) => `/api/f/${encodeURIComponent(x.file.fid)}?t=${encodeURIComponent(S.creds.token)}${view ? '&view=1' : ''}`;
+  const thumbUrl = (x) => `${fileUrl(x, true)}&thumb=1`; // small, for the lists; an older computer sends the photo itself
   const isImage = (n) => /\.(jpe?g|png|gif|webp|heic|bmp)$/i.test(n);
 
   // Saving a file: on a phone, the share sheet (Save Image puts a photo in Photos; Save to Files);
@@ -2474,7 +2475,7 @@
     let body;
     if (x.file) {
       if (isImage(x.file.name) && !/heic$/i.test(x.file.name)) {
-        body = el('a', { class: 'photo', href: fileUrl(x, true), target: '_blank' }, [el('img', { src: fileUrl(x, true), alt: x.file.name, loading: 'lazy' })]);
+        body = el('a', { class: 'photo', href: fileUrl(x, true), target: '_blank' }, [el('img', { src: thumbUrl(x), alt: x.file.name, loading: 'lazy' })]);
       } else {
         body = el('div', { class: 'file' }, [
           el('div', { class: 'ext', text: (x.file.name.split('.').pop() || 'file').slice(0, 4) }),

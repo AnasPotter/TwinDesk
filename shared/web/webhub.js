@@ -38,7 +38,8 @@
 //     policy {allow} (what this computer lets this device do: allow(), set in its pages here)
 //     scr.answer/scr.ice/scr.state
 // HTTP (the token from welcome/paired as ?t=): POST /api/up?name= (a file, the body as it is),
-// GET /api/f/<id> (a file sent to the phone), GET /api/ping (CORS: the page checks which way works).
+// GET /api/f/<id> (a file sent to the phone; &view=1 to show it, &view=1&thumb=1 a small picture of a photo, or the file
+// itself when there is none), GET /api/ping (CORS: the page checks which way works).
 // For Shortcuts on an iPhone (or curl anywhere; the token also as the X-TwinDesk-Token header):
 // GET /api/clip (this computer's clipboard, as text), POST /api/clip (the body onto it),
 // POST /api/drop (the body as a message in the Drop). POST /share-target: what Android's share menu
@@ -51,6 +52,7 @@
 //   folder for the Files app (or null), media (EventEmitter 'change'; state(), do(cmd)) or null,
 //   flick() → shared/flick.js, or null while Flick is off here,
 //   apps(bus, allows) → this computer's app windows for one web device (appsbus.js), or none,
+//   thumbs (shared/web/webthumb.js, made when first asked for): get(file, stat) → Promise<Buffer (a JPEG)|null>,
 //   extendable() → whether a screen of its own can be made for a web device (Extend).
 // Alerts (clipboard, Drop messages, files, this computer's notifications) go to a device whose page
 // isn't in front: as Web Push (shared/web/webpush.js) when it subscribed, or on its socket.
@@ -69,6 +71,7 @@ const { MdnsHost, ipv4s } = require('./mdnshost.js');
 const { WebPush } = require('./webpush.js');
 const { AppsBus } = require('./appsbus.js');
 const { PluginNet } = require('./pluginnet.js');
+const { WebThumbs } = require('./webthumb.js');
 const { capName } = require('../received.js');
 const { ifaceFor, kindOf, isUsbLink, refreshPorts } = require('../lantype.js');
 
@@ -386,6 +389,7 @@ class WebHub extends EventEmitter {
     this.pending.clear();
     this._screenStop();
     if (this.camRecv) this.camRecv.stopAll();
+    if (this.thumbs) this.thumbs.stop();
     this._remoteGone(null);
     try { this.https.close(); } catch (_) {}
     try { this.http.close(); } catch (_) {}
@@ -596,6 +600,7 @@ class WebHub extends EventEmitter {
     const name = path.basename(file);
     const type = MIME[path.extname(name).toLowerCase()] || 'application/octet-stream';
     const inline = u.searchParams.get('view') === '1';
+    if (inline && u.searchParams.get('thumb') === '1' && req.method === 'GET' && !req.headers.range) return this._thumb(req, res, u, fid, file, st);
     const headers = {
       'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600',
       'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`,
@@ -630,6 +635,16 @@ class WebHub extends EventEmitter {
       res.on('close', () => { if (got < st.size) { item.file.got = 0; this._send(dev.id, { t: 'chat.state', id: item.id, got: 0, saved: item.file.saved || 0 }); this.emit('change'); } });
     }
     rs.pipe(res);
+  }
+
+  // A photo in the page's lists: a small picture of it, over a slow link in place of megabytes.
+  async _thumb(req, res, u, fid, file, st) {
+    if (!this.thumbs) this.thumbs = new WebThumbs();
+    const b = await this.thumbs.get(file, st).catch(() => null);
+    if (res.destroyed) return undefined; // the page went on meanwhile
+    if (!b) { u.searchParams.delete('thumb'); return this._download(req, res, u, fid); } // looked at again: it may be gone by now
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': b.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(b);
   }
 
   // Shortcuts (an iPhone's Back Tap, its share sheet) and scripts: the clipboard and the Drop.
