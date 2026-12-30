@@ -228,7 +228,7 @@ class Link {
     this.mode = mode;
     this.nw = this.nm = null;
     let target = mode === 'pair' ? this.pairState : this.pairing;
-    // Every network the host is seen on, the chosen route first, and its Tailscale address last: dialled
+    // Every network the host is seen on, the chosen route first, and its Tailscale address: dialled
     // together (_race). As windows/link.js.
     this.routeQueue = [];
     this.dialSeen = null;
@@ -237,9 +237,10 @@ class Link {
       if (seen && seen.port) target = { ...target, port: seen.port };
       this.dialSeen = seen;
       const list = isBle(target.address) ? [] : routesOf(seen, this.pairing.route, this.pairing.address);
-      // Not seen here: through Tailscale too, when both are on it (attempt: an odd one, the ones it's for).
+      // Not seen here: through Tailscale too, when both are on it (what pick gives an odd attempt), and
+      // first on every other attempt.
       const tail = Tailnet.pick({ address: this.pairing.address, seen, tail: this.pairing.tail, attempt: 1 });
-      if (!isBle(tail) && !list.includes(tail)) list.push(tail);
+      if (!isBle(tail) && !list.includes(tail)) list[this.attempt % 2 ? 'unshift' : 'push'](tail);
       for (const a of [...list]) if (this.badAt.has(a + ':' + target.port)) list.splice(list.indexOf(a), 1);
       if (list.length) {
         target = { ...target, address: list[0] };

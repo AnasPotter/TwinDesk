@@ -387,7 +387,7 @@ class Link extends EventEmitter {
     };
     for (const c of cands) add(c.address, c.port, c.fromSeen && c.key !== storedKey);
     if (!cands.some((c) => c.live)) {
-      const tail = Tailnet.pick({ address: p.address, seen: null, tail: p.tail, attempt: 1 }); // 1: an odd attempt, the ones it's for
+      const tail = Tailnet.pick({ address: p.address, seen: null, tail: p.tail, attempt: 1 }); // what pick gives an odd attempt
       if (usable(`${tail}:${p.port}`)) add(tail, p.port, false);
     }
     return list;

@@ -165,7 +165,8 @@ class Link extends EventEmitter {
   }
 
   // Where the host may be, in the order to try: where discovery sees it (saved once a session is up
-  // there), its last address and, not seen here, its Tailscale one when both are on it (#161).
+  // there), its last address and, not seen here, its Tailscale one when both are on it (#161; what pick gives
+  // an odd attempt), which goes first every other time.
   _targets(host) {
     const seen = this._seen(host);
     const list = [];
@@ -173,8 +174,10 @@ class Link extends EventEmitter {
       if (address && !this.badAt.has(address + ':' + port) && !list.some((t) => t.address === address && t.port === port)) list.push({ address, port, fromSeen });
     };
     if (seen) add(seen.address, seen.port, seen.address !== host.address || seen.port !== host.port);
+    const at = (attempt) => add(Tailnet.pick({ address: host.address, seen, tail: host.tail, attempt }), host.port, false);
+    at(this.attempt);
     add(host.address, host.port, false);
-    add(Tailnet.pick({ address: host.address, seen, tail: host.tail, attempt: 1 }), host.port, false); // 1: an odd attempt, the ones it's for
+    at(1);
     return list;
   }
 

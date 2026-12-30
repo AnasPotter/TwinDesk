@@ -199,9 +199,10 @@ class Link {
 
   // ---- connection ----
 
-  // Where a session's host may be, in the order to try: where discovery sees it (saved once a session is up
-  // there), its last address and, not seen here, its Tailscale one when both are on it.
-  // again: a reconnect. Till then a host saved as a Bluetooth one goes through Bluetooth, seen or not.
+  // Where a session's host may be, in the order to try: its last address, where discovery sees it (saved once
+  // a session is up there) and, not seen here, its Tailscale one when both are on it (what pick gives an odd
+  // attempt). again: a reconnect, where discovery's goes first, and Tailscale's every other time. Till
+  // then a host saved as a Bluetooth one goes through Bluetooth, seen or not.
   _targets(again) {
     const p = this.pairing;
     const seen = this._seen();
@@ -210,9 +211,12 @@ class Link {
       if (!address || isBle(address) || this.badAt.has(address + ':' + port)) return;
       if (!list.some((t) => t.address === address && t.port === port)) list.push({ address, port, fromSeen });
     };
+    const at = (attempt) => add(Tailnet.pick({ address: p.address, seen, tail: p.tail, attempt }), p.port, false);
+    if (!again) add(p.address, p.port, false);
     if (seen && (again || !isBle(p.address))) for (const a of seen.addrs || [seen.address]) add(a, seen.port, true);
+    at(this.attempt);
     add(p.address, p.port, false);
-    add(Tailnet.pick({ address: p.address, seen, tail: p.tail, attempt: 1 }), p.port, false); // 1: an odd attempt, the ones it's for
+    at(1);
     return list;
   }
 

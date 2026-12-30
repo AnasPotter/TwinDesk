@@ -68,7 +68,7 @@ class FakeSocket extends EventEmitter {
     const m = JSON.parse(data);
     this.sent.push(m.t);
     if (m.t !== P.T.HELLO) return;
-    later(() => this.readyState === 1 && this.emit('message', Buffer.from(JSON.stringify({ t: P.T.WELCOME, v: P.PROTOCOL_VERSION, macId: 'peer', macName: 'Peer', os: 'win', ...(m.resume ? { resumed: true } : net.resume ? { resume: 'key' } : {}) })), false), 1);
+    later(() => this.readyState === 1 && this.emit('message', Buffer.from(JSON.stringify({ t: P.T.WELCOME, v: P.PROTOCOL_VERSION, macId: 'peer', macName: 'Peer', os: 'win', tail: net.tail, ...(m.resume ? { resumed: true } : net.resume ? { resume: 'key' } : {}) })), false), 1);
   }
   _fail(code) {
     if (this.readyState > 1) return;
@@ -103,7 +103,7 @@ const oneLink = (file, seenAs) => ({ seen, saved, tail }) => {
   const Link = Mod.Link || Mod;
   const pairing = { macId: 'peer', macName: 'Peer', address: saved, port: PORT, fp: FP, token: 't', os: 'win', ...(tail ? { tail } : {}) };
   const link = new Link({ device: { id: 'self', name: 'Self' }, store: { load: () => pairing, save() {}, clear() {} }, resolveAddress: () => (seen.length ? seenAs(seen) : null), rankAddress: (a) => (seen.includes(a) ? 100 - seen.indexOf(a) : 1) });
-  return { link, start: () => link.start(), stop: () => link.disconnect(), saved: () => pairing.address, onState: (fn) => link.onState(fn) };
+  return { link, start: () => (file.startsWith('linux') ? link._connect('session', true) : link.start()), first: () => link.start(), stop: () => link.disconnect(), saved: () => pairing.address, onState: (fn) => link.onState(fn) };
 };
 const macOne = ({ seen, saved, tail }) => {
   const store = req('mac/store.js');
@@ -126,7 +126,7 @@ const PLATFORMS = {
 };
 
 let current;
-function begin(make, network, where) {
+function begin(make, network, where, how = 'start') {
   if (current) current.stop();
   timers = [];
   net = network;
@@ -138,7 +138,7 @@ function begin(make, network, where) {
   t.link.on('closed', () => t.closed++);
   t.onState(() => { const s = t.link.status.state; if (t.states.at(-1) !== s) t.states.push(s); });
   t.t0 = now;
-  t.start();
+  (t[how] || t.start)();
   return t;
 }
 const good = (ms) => ({ kind: 'good', ms });
@@ -186,6 +186,15 @@ for (const [name, { make, max }] of Object.entries(PLATFORMS)) {
   t = begin(make, { [A(1)]: { kind: 'refused', ms: 400 }, [A(9)]: good(1200) }, { seen: [A(1)], saved: A(9) });
   ok(linkedAfter(t) <= 1530, 'the second one isn’t started over');
   is([hosts(), t.welcomes, t.states.includes('reconnecting')], [[A(1), A(9)], 1, false], 'the second one wins');
+
+  // The first connect on Linux: the saved address, then where discovery sees it.
+  if (name.startsWith('linux')) {
+    t = begin(make, { [A(9)]: good(5) }, { seen: [A(1)], saved: A(9) }, 'first');
+    ok(linkedAfter(t) <= 30, 'the saved address first');
+    t = begin(make, { [A(1)]: good(5) }, { seen: [A(1)], saved: A(9) }, 'first');
+    ok(linkedAfter(t) <= 330, 'then discovery’s');
+    is([hosts(), t.saved()], [[A(9), A(1)], A(1)], 'which is kept');
+  }
 
   // Refused: the next at once.
   t = begin(make, { [A(1)]: { kind: 'refused' }, [A(9)]: good(5) }, { seen: [A(1)], saved: A(9) });
@@ -247,7 +256,15 @@ for (const [name, { make, max }] of Object.entries(PLATFORMS)) {
   // Away from home: Tailscale beside the saved address, which stays the saved one.
   t = begin(make, { '100.64.0.9': good(5) }, { seen: [], saved: A(9), tail: ['100.64.0.9'] });
   ok(linkedAfter(t) <= 330, 'Tailscale on the first attempt');
-  is([hosts(), t.saved()], [[A(9), '100.64.0.9'], A(9)], 'and the address at home is kept');
+  is(t.saved(), A(9), 'and the address at home is kept');
+  if (name !== 'mac/link.js') is(hosts(), [A(9), '100.64.0.9'], 'after the saved one'); // the Mac's first attempt is Tailscale's turn
+  t = begin(make, { tail: ['100.64.0.9'], [A(9)]: good(5) }, { seen: [], saved: A(9), tail: ['100.64.0.9'] });
+  linkedAfter(t);
+  net = { '100.64.0.9': good(5) }; // a reconnect is Tailscale's turn, as ever
+  t.link.ws.terminate();
+  run(0);
+  t.t0 = now;
+  ok(linkedAfter(t) <= P.RECONNECT_MS[0] + 30, 'a reconnect away from home: no slower than before');
   t = begin(make, { '100.64.0.9': good(5) }, { seen: [A(9)], saved: A(9), tail: ['100.64.0.9'] });
   run(4000);
   is(hosts(), [A(9)], 'seen here: no Tailscale');

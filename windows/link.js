@@ -230,15 +230,16 @@ class Link {
       if (seen && !isBle(seen.address)) target = { ...target, address: seen.address, port: seen.port };
       this.dialSeen = seen;
     }
-    // Every network the host is seen on, the chosen route first, and its Tailscale address last: dialled
+    // Every network the host is seen on, the chosen route first, and its Tailscale address: dialled
     // together (_race), so one that's gone doesn't hold up the others.
     this.routeQueue = [];
     this.routeMissed = '';
     if (mode === 'session') {
       const list = isBle(target.address) ? [] : routesOf(this.dialSeen, this.pairing.route, this.pairing.address);
-      // Not seen here: through Tailscale too, when both are on it (attempt: an odd one, the ones it's for).
+      // Not seen here: through Tailscale too, when both are on it (what pick gives an odd attempt), and
+      // first on every other attempt.
       const tail = Tailnet.pick({ address: this.pairing.address, seen: this.dialSeen, tail: this.pairing.tail, attempt: 1 });
-      if (!isBle(tail) && !list.includes(tail)) list.push(tail);
+      if (!isBle(tail) && !list.includes(tail)) list[this.attempt % 2 ? 'unshift' : 'push'](tail);
       for (const a of [...list]) if (this.badAt.has(a + ':' + target.port)) list.splice(list.indexOf(a), 1);
       if (list.length) {
         target = { ...target, address: list[0] };

@@ -2,7 +2,7 @@
 // Tailscale (#161): reaching a paired computer away from its network, e.g. a phone on mobile data.
 // Each computer tells the device that dials it its own Tailscale addresses (welcome.tail); the device
 // keeps them with the computer and, when local discovery doesn't see that computer, dials one of them
-// too, a moment after the last address (computers: dialrace.js, all at once; pick's odd attempts). Only when this device is on Tailscale
+// beside the last address (dialrace.js; the first of the two every other attempt). Only when this device is on Tailscale
 // itself (it has an address in 100.64.0.0/10 or fd7a:115c:a1e0::/48), and only with
 // settings.net.tailscale on (on by default: without Tailscale nothing here ever runs a dial).
 // Nothing else changes: same port, same pinned certificate and token as on the local network.
