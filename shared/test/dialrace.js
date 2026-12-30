@@ -162,6 +162,13 @@ for (const [name, { make, max }] of Object.entries(PLATFORMS)) {
     is(dials.length, 1, `alive after ${ms} ms: nothing else is dialled`);
   }
 
+  // This computer's network isn't up yet, so every address fails at once: all are tried again soon.
+  t = begin(make, { [A(1)]: { kind: 'refused' }, [A(9)]: { kind: 'refused' } }, { seen: [A(1)], saved: A(9) });
+  run(800);
+  net[A(1)] = good(5);
+  linkedAfter(t);
+  ok(t.link.authed && now - t.t0 < 5000, `no network for 0.8 s: linked after ${now - t.t0} ms`);
+
   // Dead ones ahead of it: 300 ms each, not 5 s.
   for (const n of [1, 2, 4, 7].filter((k) => k <= max)) {
     const dead = Array.from({ length: n }, (_, i) => A(i + 1));

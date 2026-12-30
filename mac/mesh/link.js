@@ -567,21 +567,24 @@ class Link extends EventEmitter {
   _race(targets) {
     let changed = false;
     let wrongAt = '';
+    const failed = []; // the ones besides the stored address
     this.ws = new DialRace(targets, {
       dial: (t) => this._socket(t),
       pinned: (ws) => !!ws.fp && ws.fp === this.pairing.fp,
       gone: ({ address, port }, error, wrong) => {
         const stored = address === this.pairing.address && port === this.pairing.port;
-        if (!stored) this._markCooldown(`${address}:${port}`); // as _onClose does for one dialled alone
+        if (!stored) failed.push(`${address}:${port}`);
         if (!wrong) this.lastError = error;
         else if (stored) changed = true;
         else {
           this._markBad(`${address}:${port}`);
+          this._markCooldown(`${address}:${port}`);
           wrongAt = address;
         }
       },
       won: (ws, t) => {
         if (t !== targets[0]) console.log(`[link] ${targets[0].address} not reached, on ${t.address}`);
+        for (const key of failed) this._markCooldown(key); // another one works: not these again for a while
         this.ws = ws;
         ws.on('close', () => ws === this.ws && this._onClose());
         this._onOpen(ws.fp);
@@ -589,7 +592,7 @@ class Link extends EventEmitter {
       lost: () => {
         if (changed) return this._identityChanged();
         if (wrongAt) this.lastError = 'Another device answered at ' + wrongAt;
-        this.ws = null; // each address has its own back-off already
+        this.ws = null; // none of them put off: with this Mac's own network not up yet, all fail at once
         this._onClose();
       },
     });
