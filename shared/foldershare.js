@@ -41,8 +41,14 @@ const LIST_SLOW = 3;
 const LIST_QUICK = 16;
 const LIST_GROUP = 64; // files between two checks that the listed folder is still itself, and of the disk's speed
 // The phone's own renames, done and under way: a folder can be a link out for a moment and itself again (_list).
+// Every rename a request makes goes through here: an upload's last step too, as its part file can be one by then.
 let moves = 0;
 let moving = 0;
+const move = async (from, to) => {
+  moves++;
+  moving++;
+  try { await fs.promises.rename(from, to); } finally { moving--; }
+};
 const op = (url) => String(url).replace(/^\/[^/?]+/, '/…'); // a request, for the log: never the token
 const entry = (f, st) => ({ name: path.basename(f), dir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: Math.floor(st.mtimeMs) }); // a file or folder, as the phone gets it
 const isLoopback = (a) => a === '127.0.0.1' || a === '::1' || a === 'localhost';
@@ -528,7 +534,7 @@ class FolderShare extends EventEmitter {
         this.live.delete(l);
         if (!ok) { fs.rm(tmp, { force: true }, () => {}); return l.cut ? undefined : done(409); }
         try {
-          await fsp.rename(tmp, p);
+          await move(tmp, p);
           return done(201, JSON.stringify(entry(p, await fsp.stat(p))));
         } catch {
           await fsp.rm(tmp, { force: true }).catch(() => {}); // never leave the part file behind
@@ -565,11 +571,7 @@ class FolderShare extends EventEmitter {
         // Gone since the phone listed it (deleted or moved on this computer): not found,
         // as stat and list answer, not a server error.
         try {
-          if (to !== p) {
-            moves++;
-            moving++;
-            try { await fsp.rename(p, to); } finally { moving--; }
-          }
+          if (to !== p) await move(p, to);
           return done(200, JSON.stringify(entry(to, await fsp.stat(to))));
         } catch (e) {
           if (e.code === 'ENOENT') return done(404);

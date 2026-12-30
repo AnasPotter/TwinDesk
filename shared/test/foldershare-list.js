@@ -177,6 +177,10 @@ for (const k of ['readdir', 'realpath', 'lstat', 'stat', 'readlink']) real[k] = 
   assert.ok(!names(r).includes('private.txt'), 'the phone’s own renames: nothing of the folder outside');
   await fs.promises.access(path.join(back ? own : path.join(mine, 'Hold'), 'mine.txt'));
 
+  // Each rename of the phone's is counted: a third way to move something would open this again.
+  const code = fs.readFileSync(path.join(__dirname, '../foldershare.js'), 'utf8');
+  assert.strictEqual(code.match(/\brename\w*\(/g).length, 1, 'only move() renames');
+
   fsh.stop();
   fs.rmSync(base, { recursive: true, force: true });
   console.log('foldershare-list: ok');
