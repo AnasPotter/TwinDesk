@@ -26,12 +26,13 @@ for (const k of ['readdir', 'realpath', 'lstat', 'stat', 'readlink']) real[k] = 
   const app = { hub: { shareServe: true, shareFolder: mine }, drive: { folders: [] } };
   const hub = { settings: app.hub, getSettings: () => app, phone: { deviceId: 'PHONE', address: '1.2.3.4' }, server: { sendToClient() {} }, save() {} };
   const fsh = new FolderShare(hub, { mounter: {}, defaultFolder: mine, tls: () => null });
-  const list = (p) => new Promise((resolve, reject) => {
+  const ask = (method, what, p, more = '') => new Promise((resolve, reject) => {
     const req = Readable.from([]);
-    Object.assign(req, { method: 'GET', url: `/${fsh.token}/list?p=${encodeURIComponent(p)}`, headers: {}, socket: { remoteAddress: '1.2.3.4' } });
+    Object.assign(req, { method, url: `/${fsh.token}/${what}?p=${encodeURIComponent(p)}${more}`, headers: {}, socket: { remoteAddress: '1.2.3.4' } });
     const res = { writeHead(code) { this.code = code; }, end(b) { resolve({ code: this.code, items: b ? JSON.parse(b).items : null }); }, on() {}, destroy() {} };
     fsh._handle(req, res).catch(reject);
   });
+  const list = (p) => ask('GET', 'list', p);
   // One file at a time, all by its real path: what the list has to be.
   const expected = (dir) => fs.readdirSync(dir).filter((n) => !/^(\.DS_Store|\._.*|desktop\.ini|thumbs\.db)$/i.test(n)).flatMap((n) => {
     try {
@@ -148,6 +149,33 @@ for (const k of ['readdir', 'realpath', 'lstat', 'stat', 'readlink']) real[k] = 
   });
   assert.deepStrictEqual(r.items, [], 'nothing of the folder outside');
   assert.deepStrictEqual((await list('Moved')).items.length, 100);
+
+  // The phone swaps them itself, by renaming a link out that is in the share, and puts them back before
+  // the folder is looked at again: names that are only outside stay there.
+  const own = path.join(mine, 'Own');
+  const secret = path.join(out, 'Secret');
+  for (const d of [own, secret]) fs.mkdirSync(d);
+  fs.writeFileSync(path.join(own, 'mine.txt'), '1');
+  fs.writeFileSync(path.join(secret, 'private.txt'), '1');
+  link(secret, path.join(mine, 'Way'));
+  let busy = 0; // a rename's own look at the paths
+  const rename = async (p, name) => { busy++; try { assert.strictEqual((await ask('POST', 'rename', p, `&name=${name}`)).code, 200, `${p} to ${name}`); } finally { busy--; } };
+  let there = false;
+  let back = false;
+  const asks = { readdir: fs.promises.readdir, realpath: fs.promises.realpath };
+  fs.promises.readdir = async (...a) => {
+    if (a[0] === own && !there) { there = true; await rename('Own', 'Hold'); await rename('Way', 'Own'); }
+    return asks.readdir(...a);
+  };
+  fs.promises.realpath = async (...a) => {
+    if (a[0] === own && there && !back && !busy) { back = true; await rename('Own', 'Way'); await rename('Hold', 'Own'); }
+    return asks.realpath(...a);
+  };
+  r = await list('Own');
+  Object.assign(fs.promises, asks);
+  assert.ok(there, 'swapped');
+  assert.ok(!names(r).includes('private.txt'), 'the phone’s own renames: nothing of the folder outside');
+  await fs.promises.access(path.join(back ? own : path.join(mine, 'Hold'), 'mine.txt'));
 
   fsh.stop();
   fs.rmSync(base, { recursive: true, force: true });

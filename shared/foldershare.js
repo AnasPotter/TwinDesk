@@ -40,6 +40,9 @@ const WIN = process.platform === 'win32';
 const LIST_SLOW = 3;
 const LIST_QUICK = 16;
 const LIST_GROUP = 64; // files between two checks that the listed folder is still itself, and of the disk's speed
+// The phone's own renames, done and under way: a folder can be a link out for a moment and itself again (_list).
+let moves = 0;
+let moving = 0;
 const op = (url) => String(url).replace(/^\/[^/?]+/, '/…'); // a request, for the log: never the token
 const entry = (f, st) => ({ name: path.basename(f), dir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: Math.floor(st.mtimeMs) }); // a file or folder, as the phone gets it
 const isLoopback = (a) => a === '127.0.0.1' || a === '::1' || a === 'localhost';
@@ -405,6 +408,7 @@ class FolderShare extends EventEmitter {
   //     the same way (EINVAL: opened, and not a link).
   async _list(p, root) {
     const fsp = fs.promises;
+    const before = moving ? -1 : moves;
     // Not withFileTypes elsewhere: where the disk doesn't tell types, one file gone meanwhile fails it all.
     const found = await fsp.readdir(p, { withFileTypes: WIN }).catch(() => null);
     if (!found) return null;
@@ -432,8 +436,9 @@ class FolderShare extends EventEmitter {
         return Promise.all(Array.from({ length: together }, async () => { for (const x of left) x.st = await fn(x); }));
       };
       await each(look);
-      // p itself swapped for a link meanwhile: lstat went through it.
-      if (await fsp.realpath(p).catch(() => '') !== p) await each(({ f }) => byRealPath(f));
+      // p itself swapped for a link meanwhile: lstat went through it. The phone can rename a link it can't
+      // open to p and back while it lists, so after any rename of its own p looking right isn't enough.
+      if (moving || moves !== before || await fsp.realpath(p).catch(() => '') !== p) await each(({ f }) => byRealPath(f));
       together = performance.now() - t < LIST_GROUP ? LIST_QUICK : LIST_SLOW; // under 1 ms a file
       for (const { f, st } of group) if (st && (st.isDirectory() || st.isFile())) items.push(entry(f, st));
     }
@@ -560,7 +565,11 @@ class FolderShare extends EventEmitter {
         // Gone since the phone listed it (deleted or moved on this computer): not found,
         // as stat and list answer, not a server error.
         try {
-          if (to !== p) await fsp.rename(p, to);
+          if (to !== p) {
+            moves++;
+            moving++;
+            try { await fsp.rename(p, to); } finally { moving--; }
+          }
           return done(200, JSON.stringify(entry(to, await fsp.stat(to))));
         } catch (e) {
           if (e.code === 'ENOENT') return done(404);
