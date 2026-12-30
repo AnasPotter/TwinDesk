@@ -11,6 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **A shared folder with thousands of files opens on the phone** in a fraction of the time: the computer lists it about 7 times faster.
+
 ## Released
 
 ## 3.6.5
