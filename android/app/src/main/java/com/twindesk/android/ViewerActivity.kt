@@ -89,8 +89,11 @@ class ViewerActivity : ComponentActivity() {
                 core.screen.videoMetrics(it, data.optInt("generation"), data.optInt("session"), data.optInt("w"), data.optInt("h"),
                     data.optInt("fps", -1), data.optInt("kbps", -1), data.optLong("dropped", -1))
             }
+            if (ev.startsWith("light:")) core.screen.setLight(ev.substring(6))
+            if (ev.startsWith("view:")) core.screen.setView(ev.substring(5))
             if (ev == "playing" && data != null) core.screen.playing(data.optInt("w"), data.optInt("h"))
         }
+        core.screen.setLight("") // a new page: it says which screens only peek in
         host = h
         h.view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {

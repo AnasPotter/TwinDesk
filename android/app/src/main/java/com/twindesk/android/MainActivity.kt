@@ -1304,6 +1304,12 @@ private fun ScreenPage(core: Core, v: Int) {
         }
         // A Windows PC sends each of its monitors (screen.policy all); the others mirror one.
         if (host.os == "win") SwitchRow(tr("All screens"), tr("Every screen of {name}, the next one at the edge. Off: one screen, less data.", "name" to name), s.allScreens) { s.setOpt("screen.all", it) }
+        if (host.os == "win" && s.allScreens) {
+            SwitchRow(tr("One screen on mobile data"), tr("Only the main screen while this phone is on mobile data."), s.oneOnMobile) { s.setOpt("screen.oneOnMobile", it) }
+            MacRow(tr("Edge size"), tr("How much of the next screen shows at the edge.")) {
+                Choice(Screen.PEEKS.map { it to "$it%" }, s.peek) { s.setPeek(it) }
+            }
+        }
         if (s.remote) {
             MacRow(tr("Mode"), tr("Second display for {name}", "name" to name)) {
                 // A phone: Mirror and Extend across the row's width, under the label.
@@ -1326,7 +1332,7 @@ private fun ScreenPage(core: Core, v: Int) {
             MacRow(tr("Touch and hold"), tr("Right-click"))
             MacRow(tr("Two fingers"), tr("Scrolls"))
             MacRow(tr("Zoom"), tr("Pinch to zoom, three fingers to pan."))
-            MacRow(tr("Drag"), tr("Zoomed: hold, then slide to drag."))
+            MacRow(tr("Drag"), listOfNotNull(if (core.remote.tapClick) tr("Tap, then touch and slide: drags windows, also onto the next screen.") else null, tr("Zoomed: hold, then slide to drag.")).joinToString(" "))
         } else {
             MacRow(tr("Tap"), tr("Clicks"))
             MacRow(tr("Touch and hold"), tr("Right-click"))

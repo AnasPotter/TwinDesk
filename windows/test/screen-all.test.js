@@ -48,10 +48,11 @@ function fixture() {
     send: (m) => { sent.push(m); return true; },
   });
   let sessions = 0;
-  const starts = new Map(), stops = [];
+  const starts = new Map(), stops = [], lights = [];
   const fakeSender = (ch) => {
     const s = Object.assign(new EventEmitter(), {
       ch,
+      setLight: (n, on) => lights.push([ch, on]),
       start: (opts) => { const n = (ch + 1) * 1000000 + (++sessions); starts.set(n, { ...opts, ch }); return n; },
       stop: (n) => { stops.push(n); if (ch) link.send({ t: 'rtc2.stop', session: n, ch }); },
     });
@@ -78,7 +79,7 @@ function fixture() {
     ],
   });
   link.emit('welcome');
-  return { link, sent, starts, stops, helperCalls, primary, extras, all, settings };
+  return { link, sent, starts, stops, lights, helperCalls, primary, extras, all, settings };
 }
 
 test('the phone asks for every screen: stream 0 mirrors the main monitor, ch 1 the other', async () => {
@@ -169,5 +170,24 @@ test('a setting changed while every screen is shown reaches the other monitor to
   assert.equal(f.extras[0].mode, 'off');
   assert.equal(f.primary.mode, 'mirror');
   assert.deepEqual(f.all.view(), []);
+  f.all.shutdown();
+});
+
+test('a screen that only peeks in on the phone is light, in the same session', async () => {
+  const f = fixture();
+  const policy = (o) => f.link.emit('screen.policy', { t: 'screen.policy', accept: true, width: 800, height: 600, ...o });
+  policy({ multi: true, all: true });
+  f.link.emit('screen.ctl', { t: 'screen.ctl', share: true, mode: 'mirror' });
+  await settle();
+  policy({ ch: 1, light: true });
+  await settle();
+  assert.equal([...f.starts.values()].find((s) => s.ch === 1).light, true, 'starts light');
+  const n = f.starts.size;
+  policy({ ch: 1, light: false });
+  policy({ multi: true, all: true, light: true });
+  await settle();
+  assert.deepEqual(f.lights.filter(([ch, on]) => (ch ? on === false : on === true)), [[1, false], [0, true]]);
+  assert.equal(f.starts.size, n, 'no new session');
+  assert.equal(f.stops.length, 0);
   f.all.shutdown();
 });

@@ -99,7 +99,7 @@ class Sender extends EventEmitter {
     });
   }
 
-  // opts: {sourceId, width, height, follow?, mbps, fps?, audio?, offer: {kind, wid?}} → session number
+  // opts: {sourceId, width, height, follow?, mbps, fps?, light?, audio?, offer: {kind, wid?}} → session number
   start(opts) {
     const session = ++this.counter;
     this.live.add(session);
@@ -111,6 +111,14 @@ class Sender extends EventEmitter {
     // codec: Share screen › Encoder (settings.pcScreen.codec, shared/screencodec.js), for every session.
     this._toWin({ ...opts, detailSource: owner ? opts.detailSource : null, codec: ScreenCodec.mode(this.codec ? this.codec() : undefined), ice: this._ice(), net: this._net(), t: 'start', session });
     return session;
+  }
+
+  // light: the viewer only shows its edge now (screen.policy light): few bits and frames, the same session and size.
+  setLight(session, on) {
+    const opts = this.options.get(session);
+    if (!opts || !!opts.light === !!on) return;
+    opts.light = !!on;
+    this._toWin({ t: 'light', session, on: !!on });
   }
 
   // The network the session is on, for the picture to stay on (sender-renderer.js): our adapter there

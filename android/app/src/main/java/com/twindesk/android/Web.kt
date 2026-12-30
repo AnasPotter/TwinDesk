@@ -9,6 +9,9 @@ package com.twindesk.android
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.MediaCodecList
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -189,6 +192,7 @@ data class StreamDoctorSample(val width: Int, val height: Int, val fps: Int?, va
 // The Mac's screen: what it shares (screen.state), Start/Stop and Mirror/Extend (screen.ctl), and
 // the viewer page while ViewerActivity is open (screen.policy tells the Mac to stream).
 class Screen(core: Core) : Feature(core) {
+    companion object { val PEEKS = listOf(5, 10, 15) }
     @Volatile var state: JSONObject? = null; private set // the Mac's screen.state
     @Volatile var inputOn = true; private set // the Mac's "Receive input" (stream.input)
     @Volatile var spaceNote = ""; private set // a desktop refusal, a switch in progress, or why remote control stays paused
@@ -254,6 +258,7 @@ class Screen(core: Core) : Feature(core) {
         viewing = true
         viewW = w
         viewH = hpx
+        followNet(true)
         h.post(opts()) // first: the computer's name for the messages below
         lastInfo?.let { h.post(it) }
         state?.let { h.post(it) }
@@ -280,13 +285,86 @@ class Screen(core: Core) : Feature(core) {
     // multi: the viewer takes extra streams (ch 1…3); all: show every real monitor of the computer
     // together (Windows one-to-one and Multi-device; other computers ignore it and mirror one screen).
     private fun mainPolicy(w: Int, hpx: Int): JSONObject =
-        msg("screen.policy", "accept" to true, "width" to w, "height" to hpx, "multi" to true, "all" to allScreens)
+        msg("screen.policy", "accept" to true, "width" to w, "height" to hpx, "multi" to true, "all" to (allScreens && !saving()), "light" to (0 in light))
 
     // Screen › All screens; off: only the screen the computer mirrors, for less data.
     val allScreens get() = core.store.flag("screen.all", true)
+    // One screen on mobile data: all of them again on Wi-Fi.
+    val oneOnMobile get() = core.store.flag("screen.oneOnMobile", true)
+    // How much of the next screen peeks in, in % of the long side.
+    val peek get() = core.store.prefsString("screen.peek", "10").toIntOrNull()?.takeIf { it in PEEKS } ?: 10
+    fun setPeek(v: Int) {
+        core.store.setPrefsString("screen.peek", v.toString())
+        host?.post(opts())
+        core.changed()
+    }
+
+    // The view the page was left in ("focus": one large; "both": every screen), for the next time.
+    fun setView(v: String) { if (v == "focus" || v == "both") core.store.setPrefsString("screen.view", v) }
+
+    // The screens (ch) that only peek in now, as the page says ("1,2"): the computer sends those light.
+    private var light = emptySet<Int>()
+    fun setLight(list: String) {
+        val now = list.split(',').mapNotNull { it.toIntOrNull() }.filter { it in 0..3 }.toSet()
+        val changed = (now - light) + (light - now)
+        light = now
+        if (!viewing || !core.link.connected || core.link.ble) return
+        for (ch in changed) {
+            if (ch == 0) { if (viewW > 0 && viewH > 0) core.send(mainPolicy(viewW, viewH)) }
+            else if (ch in extraChannels) core.send(extraPolicy(ch))
+        }
+    }
+
+    // The session goes over mobile data: not on the cable, nor to a computer on a network this phone is on itself
+    // (a hotspot either way, Wi-Fi Direct, a Wi-Fi without internet: mobile data can be Android's default there).
+    private fun onMobile(): Boolean {
+        val peer = core.link.endpoint()?.first.orEmpty()
+        if (core.link.wired || Proto.GROUP_NETS.any { peer.startsWith(it) } || besideUs(peer)) return false
+        val cm = core.ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+        val c = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        return c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+    private fun besideUs(ip: String): Boolean = runCatching {
+        val p = ip.split('.').map { it.toInt() }
+        if (p.size != 4) return false
+        fun num(b: List<Int>) = b.fold(0L) { n, v -> n * 256 + (v and 255) }
+        java.net.NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.interfaceAddresses }.any {
+            val a = it.address as? java.net.Inet4Address ?: return@any false
+            val off = 32 - it.networkPrefixLength
+            off in 2..24 && num(p) shr off == num(a.address.map { b -> b.toInt() }) shr off
+        }
+    }.getOrDefault(false)
+    @Volatile private var toldSaving = false
+    private fun saving(): Boolean = (oneOnMobile && onMobile()).also { toldSaving = it }
+
+    // While the viewer is open: Wi-Fi came or went, and the other screens with it.
+    private var net: ConnectivityManager.NetworkCallback? = null
+    private fun followNet(on: Boolean) {
+        val cm = core.ctx.getSystemService(ConnectivityManager::class.java) ?: return
+        if (on && net == null) {
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                private var last = ""
+                override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
+                    val k = "$n ${c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)} ${c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)}"
+                    if (k == last) return
+                    last = k
+                    pendingTimer.removeCallbacks(netTick)
+                    pendingTimer.postDelayed(netTick, 1500)
+                }
+            }
+            if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) net = cb
+        } else if (!on) {
+            pendingTimer.removeCallbacks(netTick)
+            net?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+            net = null
+        }
+    }
+    private val netTick = Runnable {
+        if (viewing && core.link.connected && !core.link.ble && viewW > 0 && viewH > 0 && allScreens && (oneOnMobile && onMobile()) != toldSaving) core.send(mainPolicy(viewW, viewH))
+    }
 
     private fun extraPolicy(ch: Int): JSONObject {
-        val m = msg("screen.policy", "accept" to true, "ch" to ch)
+        val m = msg("screen.policy", "accept" to true, "ch" to ch, "light" to (ch in light))
         if (viewW > 0 && viewH > 0) {
             m.put("width", viewW)
             m.put("height", viewH)
@@ -343,6 +421,9 @@ class Screen(core: Core) : Feature(core) {
     fun detach(h: WebHost) {
         if (host !== h) return
         previewSheet(false)
+        followNet(false)
+        // The page may come back (attach) with only stream 0: the computer's own word on the others finds no page here.
+        for (ch in extraChannels) h.post(msg("screen.state", "ch" to ch, "on" to false))
         host = null
         resetVideo(keepDoctor = true)
         viewing = false
@@ -382,7 +463,8 @@ class Screen(core: Core) : Feature(core) {
     fun opts(): JSONObject = msg("opts", "sound" to core.store.flag("screen.sound", false), "pacing" to (core.store.flag("screen.smooth", false).let { if (it) "smooth" else "fast" }),
         "inputOn" to pointerInput(), "name" to (core.host?.name ?: "the computer"), "touch" to (if (core.store.flag("screen.touchpad", true)) "pad" else "direct"),
         "speed" to core.remote.speed.toDouble(), "tap" to core.remote.tapClick, "pen" to core.store.flag("screen.pen", true),
-        "penFast" to core.store.flag("screen.penFast", false), "touchpadZoom" to true)
+        "penFast" to core.store.flag("screen.penFast", false), "touchpadZoom" to true,
+        "peek" to peek, "view" to core.store.prefsString("screen.view", "focus"))
 
     // The touchpad settings changed on the Remote page: an open viewer follows.
     fun repost() { host?.post(opts()) }

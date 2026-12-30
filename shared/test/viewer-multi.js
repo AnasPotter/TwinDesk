@@ -16,7 +16,7 @@ function fixture(W = 400, H = 800) {
   const frames = [];
   let frameId = 0, now = 10000, timerId = 0;
   const timers = new Map();
-  const sent = [];
+  const sent = [], events = [];
   const peers = [];
   function classList() {
     const s = new Set();
@@ -60,7 +60,7 @@ function fixture(W = 400, H = 800) {
     innerWidth: W, innerHeight: H, devicePixelRatio: 1,
     addEventListener(k, fn) { if (!windowEvents.has(k)) windowEvents.set(k, []); windowEvents.get(k).push(fn); },
     TD: {
-      send: (json) => sent.push(JSON.parse(json)), ready() {}, playing() {}, videoState() {}, videoMetrics() {}, haptic() {}, detail() {},
+      send: (json) => sent.push(JSON.parse(json)), ready() {}, playing() {}, videoState() {}, videoMetrics() {}, haptic() {}, detail() {}, event: (e) => events.push(e),
       canDecodeVideo: () => true,
     },
   };
@@ -91,7 +91,7 @@ function fixture(W = 400, H = 800) {
   const pointer = (type, id, x, y, extra = {}) => fire(type, { pointerType: 'touch', pointerId: id, button: 0, clientX: x, clientY: y, preventDefault() {}, ...extra });
   const flushFrames = () => { for (const f of frames.splice(0)) { if (f && f.fn) f.fn(); else if (typeof f === 'function') f(); } };
   const advance = (ms) => { now += ms; for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); } };
-  return { window, document, body, main, overlay, pointerCue, peers, sent, fire, resize, pointer, flushFrames, advance, recv: (m) => window.tdRecv(m) };
+  return { window, document, body, main, overlay, pointerCue, peers, sent, events, fire, resize, pointer, flushFrames, advance, recv: (m) => window.tdRecv(m) };
 }
 const tick = () => new Promise((r) => setImmediate(r));
 const panes = (f) => f.body.children.filter((c) => c.className === 'td-pane');
@@ -402,7 +402,108 @@ async function pinchZoomPerScreen() {
   assert.deepStrictEqual(f.sent.filter((x) => x.t.startsWith('in.')), [], 'local pan does not send input');
 }
 
+// The peeking screen is light, the large one (and the one a finger brings in) full; All: every one full.
+async function peekingIsLight() {
+  const f = fixture(800, 400);
+  await setupMulti(f, { focus: true });
+  const lights = () => f.events.filter((e) => e.startsWith('light:'));
+  assert.deepStrictEqual(lights(), [], 'not at once');
+  f.advance(1000);
+  assert.deepStrictEqual(lights(), ['light:1']);
+  f.pointer('pointerdown', 1, 20, 200);
+  assert.deepStrictEqual(lights().slice(1), ['light:'], 'full from the touch on');
+  f.pointer('pointerup', 1, 20, 200);
+  f.advance(1000);
+  assert.deepStrictEqual(lights().slice(2), ['light:0'], 'the main screen peeks in now');
+  barOf(f).children[0].dispatch('click');
+  f.advance(1000);
+  assert.deepStrictEqual(lights().slice(3), ['light:'], 'All: both full');
+  barOf(f).children[1].dispatch('click'); // 2: the main screen
+  f.advance(1000);
+  assert.strictEqual(lights().at(-1), 'light:1');
+  f.recv({ t: 'screen.state', ch: 1, on: false });
+  assert.strictEqual(lights().at(-1), 'light:');
+}
+
+// Tap, then touch and slide: a drag, which goes on to the next screen with one press and one release.
+async function dragCrosses() {
+  const f = fixture(800, 400);
+  const { extraPane } = await setupMulti(f, { focus: true });
+  const buttons = (n) => f.sent.slice(n).filter((m) => m.t === 'in.md' || m.t === 'in.mu').map((m) => [m.t, m.ch || 0]);
+  const tapThenDown = (id, x) => { f.pointer('pointerdown', id, x, 200); f.pointer('pointerup', id, x, 200); f.advance(100); f.pointer('pointerdown', id + 1, x, 200); };
+  tapThenDown(1, 700);
+  const n = f.sent.length, tapped = f.sent[n - 1];
+  for (let x = 690; x >= 100; x -= 10) f.pointer('pointermove', 2, x, 200);
+  assert.deepStrictEqual(buttons(n), [['in.md', 0]], 'held while it moves');
+  const down = f.sent.slice(n).find((m) => m.t === 'in.md');
+  assert.ok(Math.round((tapped.x - down.x) * 1920) === 4, 'pressed beside the tap: no double click');
+  assert.strictEqual(extraPane.style.opacity, '1', 'the other screen slid in');
+  f.pointer('pointerup', 2, 100, 200);
+  assert.deepStrictEqual(buttons(n), [['in.md', 0], ['in.mu', 1]], 'let go on the other screen');
+  const up = f.sent.at(-1);
+  assert.ok(up.x > 0 && up.x < 1);
+
+  // A slide a moment after a tap only moves the pointer; two quick taps are two clicks.
+  f.advance(1000);
+  f.pointer('pointerdown', 3, 400, 200); f.pointer('pointerup', 3, 400, 200);
+  f.advance(400);
+  let k = f.sent.length;
+  f.pointer('pointerdown', 4, 400, 200); f.pointer('pointermove', 4, 440, 200); f.pointer('pointerup', 4, 440, 200);
+  assert.deepStrictEqual(buttons(k), []);
+  k = f.sent.length;
+  tapThenDown(5, 400); f.pointer('pointerup', 6, 400, 200);
+  assert.deepStrictEqual(buttons(k).map((b) => b[0]), ['in.md', 'in.mu', 'in.md', 'in.mu']);
+
+  // Tap, touch and hold (a right click), then slide: no left drag after it.
+  f.advance(1000);
+  k = f.sent.length;
+  tapThenDown(20, 400); f.advance(600);
+  f.pointer('pointermove', 21, 440, 200); f.pointer('pointerup', 21, 440, 200);
+  assert.deepStrictEqual(f.sent.slice(k).filter((m) => m.t === 'in.md').map((m) => m.b), [0, 1]);
+
+  // The screen a drag is on goes away: the button is let go on the one left.
+  f.advance(1000);
+  f.pointer('pointerdown', 7, 20, 200); f.pointer('pointerup', 7, 20, 200); // whichever peeks at the left
+  f.advance(1000);
+  barOf(f).children[0].dispatch('click');
+  barOf(f).children[1].dispatch('click'); // the main screen
+  k = f.sent.length;
+  tapThenDown(8, 700);
+  for (let x = 690; x >= -900; x -= 10) f.pointer('pointermove', 9, x, 200);
+  assert.strictEqual(f.sent.at(-1).ch, 1);
+  f.recv({ t: 'screen.state', ch: 1, on: false });
+  assert.strictEqual(f.sent.at(-1).t + (f.sent.at(-1).ch || 0), 'in.mu0');
+  assert.ok(!('x' in f.sent.at(-1)), 'where the pointer is');
+  f.pointer('pointerup', 9, 0, 200);
+  assert.strictEqual(buttons(k).filter((b) => b[0] === 'in.md').length, buttons(k).filter((b) => b[0] === 'in.mu').length);
+
+  // Direct touch, every screen shown: a drag over the gap stays one drag.
+  const g = fixture(800, 400);
+  await setupMulti(g, { touch: 'direct' });
+  k = g.sent.length;
+  g.pointer('pointerdown', 1, 600, 200); g.pointer('pointermove', 1, 560, 200); g.pointer('pointermove', 1, 200, 200); g.pointer('pointerup', 1, 200, 200);
+  assert.deepStrictEqual(g.sent.slice(k).filter((m) => /^in.m[du]$/.test(m.t)).map((m) => [m.t, m.ch || 0]), [['in.md', 0], ['in.mu', 1]]);
+}
+
+// The view is as it was left; the edge as wide as chosen.
+async function viewAndEdgeKept() {
+  const f = fixture(800, 400);
+  const opts = { focus: true, view: 'both', peek: 15 };
+  const { extraPane, mainPane } = await setupMulti(f, opts);
+  assert.deepStrictEqual([at(extraPane).s, at(mainPane).s], [1, 1], 'opened on All');
+  barOf(f).children[1].dispatch('click');
+  assert.ok(f.events.includes('view:focus'));
+  assert.strictEqual(at(mainPane).w, 800 - 120 - 8, '15%');
+  f.recv({ t: 'opts', inputOn: true, touch: 'pad', tap: true, touchpadZoom: true, view: 'both', peek: 5 });
+  assert.strictEqual(at(mainPane).w, 800 - 40 - 8, '5%, at once; the view in use stays');
+  f.recv({ t: 'opts', inputOn: true, touch: 'pad', tap: true, touchpadZoom: true, peek: 99 });
+  assert.strictEqual(at(mainPane).w, 800 - 40 - 8);
+}
+
 async function main() {
+  await peekingIsLight();
+  await dragCrosses();
+  await viewAndEdgeKept();
   await layoutAndSingleView();
   await focusViewSlides();
   await pointerCrossesWithoutPicking();

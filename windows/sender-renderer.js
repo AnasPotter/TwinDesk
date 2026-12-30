@@ -86,10 +86,38 @@ function keep(me, candidate, side) {
 // follow: the picture follows the source's size (an app window), up to width × height.
 // Every frame matters more than the last bit of sharpness: under pressure the encoder
 // lowers quality, never the frame rate (dropped frames are what feels jagged and adds lag).
+// light (sender.js setLight): the viewer shows only this screen's edge. The size stays, so full quality is back
+// with the next frames; a light picture drops frames before it drops pixels.
+const LIGHT = { mbps: 2, fps: 15 };
+function rate(me, p) {
+  Object.assign(p.encodings[0], me.light
+    ? { maxBitrate: Math.min(LIGHT.mbps, me.mbps) * 1e6, maxFramerate: Math.min(LIGHT.fps, me.fps) }
+    : { maxBitrate: me.mbps * 1e6, maxFramerate: me.fps });
+  p.degradationPreference = me.light ? 'maintain-resolution' : 'maintain-framerate';
+}
+// One change at a time: setParameters only takes what the last getParameters gave.
+function tune(me, change) {
+  const run = async () => {
+    if (!alive(me)) return;
+    const p = me.video.getParameters();
+    if (!p.encodings || !p.encodings.length) return;
+    change(p);
+    await me.video.setParameters(p);
+  };
+  return (me.tuning = (me.tuning || Promise.resolve()).then(run, run));
+}
+function setLight(me, on) {
+  if (!me || me.light === on) return;
+  me.light = on;
+  if (me.video) tune(me, (p) => rate(me, p)).catch((e) => api.log('Lighter picture unavailable: ' + e.message)); // else start() sets it
+}
+
 async function start(m) {
   stop(m.session);
   const me = { session: m.session, pending: [], mbps: m.mbps, codec: m.codec, net: m.ice ? null : m.net || null };
   const fps = m.fps || 60;
+  me.fps = fps;
+  me.light = m.light === true;
   sessions.set(me.session, me);
   try {
     const video = { chromeMediaSource: 'desktop', chromeMediaSourceId: m.sourceId, maxWidth: m.captureWidth || m.width, maxHeight: m.captureHeight || m.height, maxFrameRate: fps };
@@ -151,23 +179,22 @@ async function start(m) {
     let scale = m.captureWidth && m.captureHeight ? Math.max(1, captured.width / m.width, captured.height / m.height) : 1;
     if (scale < 1.01) scale = 1;
     Object.assign(p.encodings[0], {
-      maxBitrate: m.mbps * 1e6, maxFramerate: fps, scaleResolutionDownBy: scale,
+      scaleResolutionDownBy: scale,
       priority: 'high', networkPriority: 'high', // DSCP: Wi-Fi puts it in the video queue
     });
-    p.degradationPreference = 'maintain-framerate';
-    await tr.sender.setParameters(p);
+    rate(me, p);
+    me.video = tr.sender;
+    me.tuning = tr.sender.setParameters(p); // a change of light meanwhile waits for it
+    await me.tuning;
     if (!alive(me)) return;
     if (m.detailSource && m.offer.kind === 'screen') {
       me.detail = window.TwinDeskScreenCodec.detailSession(m.detailSource, {
         width: m.width, height: m.height, fps, alive: () => alive(me),
         apply: async (size) => {
           if (m.captureWidth && m.captureHeight) {
-            const p = tr.sender.getParameters();
-            if (!p.encodings?.length) return;
             let scale = Math.max(1, captured.width / size.width, captured.height / size.height);
             if (scale < 1.01) scale = 1;
-            p.encodings[0].scaleResolutionDownBy = scale;
-            await tr.sender.setParameters(p);
+            await tune(me, (p) => { p.encodings[0].scaleResolutionDownBy = scale; });
           } else {
             await track.applyConstraints({
               width: { ideal: size.width, max: size.width }, height: { ideal: size.height, max: size.height },
@@ -284,6 +311,7 @@ api.on((m) => {
   switch (m.t) {
     case 'start': start(m); break;
     case 'stop': stop(m.session); break;
+    case 'light': setLight(sessions.get(m.session), m.on === true); break;
     case T.RTC2_ANSWER: onAnswer(m); break;
     case T.RTC2_ICE: onIce(m); break;
     case T.RTC_DETAIL: sessions.get(m.session)?.detail?.set(m.height); break;

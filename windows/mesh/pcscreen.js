@@ -44,7 +44,8 @@ class PcScreen {
       // A viewer that only says accept keeps the size it told before (Windows viewers send no size).
       const width = n(m.width) || (m.width === undefined ? this.mac.width : 0);
       const height = n(m.height) || (m.height === undefined ? this.mac.height : 0);
-      this.mac = { accept: m.accept === true, width, height, told: true, multi: m.multi === true, all: m.all === true }; // multi/all: that viewer takes extra streams / every real monitor (shared/screen-ch.js, shared/pcscreen-set.js)
+      this.mac = { accept: m.accept === true, width, height, told: true, multi: m.multi === true, all: m.all === true, light: m.light === true }; // multi/all: that viewer takes extra streams / every real monitor (shared/screen-ch.js, shared/pcscreen-set.js)
+      if (this.sending && this.sender.setLight) this.sender.setLight(this.sending.session, this.mac.light); // only peeking in there: few bits, the same session
       if (this.mode === 'extend' && this.cfg.extendSize === 'mac' && size !== this.mac.width + 'x' + this.mac.height) this.sizeExtend();
       else this.apply();
     });
@@ -240,7 +241,7 @@ class PcScreen {
     this._stopSend(true);
     const mbps = this.cfg.mbps; // Share screen › Quality, for phones too
     const native = NativeScreen.mode() !== 'chromium' ? { captureRect: rect, captureWidth: rect.width, captureHeight: rect.height } : {};
-    const session = this.sender.start({ sourceId: src.id, ...native, detailSource: { width: rect.width, height: rect.height }, width, height, mbps, fps, steady, audio: this.cfg.sound && !(this.link && this.link.ch), offer: { kind: 'screen', width, height } }); // its size: a viewer shapes its window to it (#255); extra streams carry no sound (the sound goes with stream 0)
+    const session = this.sender.start({ sourceId: src.id, ...native, detailSource: { width: rect.width, height: rect.height }, width, height, mbps, fps, steady, light: !!this.mac.light, audio: this.cfg.sound && !(this.link && this.link.ch), offer: { kind: 'screen', width, height } }); // its size: a viewer shapes its window to it (#255); extra streams carry no sound (the sound goes with stream 0)
     this.sending = { session, displayId: d.id, rect, key };
     this.stats = null;
     Object.assign(this.status, { status: 'starting', error: '', name: d.label || src.name, width: rect.width, height: rect.height });

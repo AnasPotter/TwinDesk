@@ -19,7 +19,7 @@
 > with an **All** button that shows every screen at once:
 >
 > - **Focus view (default):** the screen the pointer is on is large, and the next monitor peeks in from
->   the edge, about 10% of the phone's length (right/left edge in landscape, bottom/top edge in portrait),
+>   the edge, about 10% of the phone's length (5% or 15% with **Edge size** on the Screen page; right/left edge in landscape, bottom/top edge in portrait),
 >   dimmed and slightly smaller.
 > - **Switch screens:** tap the peeking edge, or drag it, and that screen slides in as the large one; the
 >   old one becomes the peeking edge. The drag follows the finger and a flick finishes it.
@@ -32,6 +32,13 @@
 >   Slide your finger and it crosses from one monitor to the next at the edge where the PC's displays meet
 >   (there is no need to pick a pane first); tap clicks where the pointer is. Direct touch drives the pane
 >   under the finger, and the keyboard goes to the current screen.
+> - **Drag windows across:** tap, then touch again at once and slide: that holds the mouse button, and the drag
+>   goes on to the next monitor with the pointer. (Zoomed in, holding and then sliding drags too.)
+> - **Smart quality:** a screen that only peeks in is sent at 2 Mbps and 15 frames a second at most; it is at full
+>   quality again as soon as you touch its edge or it becomes the large one. Needs this fork on the PC too.
+> - **Mobile data:** only the main screen while the phone is on mobile data, every screen again on Wi-Fi
+>   (**One screen on mobile data** on the Screen page turns this off).
+> - **It opens as you left it:** in the focus view or in All.
 > - **All screens switch:** the phone's Screen page can turn this off to get one screen only, for less data. Quality, resolution,
 >   frame rate and encoder set on the PC apply to every screen; the bitrate is per screen.
 > - **Pinch to zoom:** two fingers zoom the screen under them (each screen keeps its own zoom and pan),

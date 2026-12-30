@@ -83,6 +83,7 @@
   const extraUi = { bar: null, labels: new Map() };
   let activeCh = 0; // the screen the touchpad/pointer drives now
   let viewMode = 'focus'; // 'focus': activeCh large, its neighbours peeking in · 'both': every screen at once
+  let viewTold = false; // opts.view was taken
   let paneBoxes = new Map(); // ch -> { x, y, w, h }: where each screen is drawn now
   const paneAt = new Map(); // ch -> { x, y, w, h, s, o }: the pane's place, scale and opacity as last set
   const paneEls = new Map(); // ch -> wrapper div (clips a zoomed screen to its pane) while extras are shown
@@ -279,7 +280,8 @@
     if (bar.classList) bar.classList.toggle('td-small', focus);
     if (focus) { // on the peeking edge, where it covers nothing in use
       const g = focusGeometry(live), last = live.indexOf(activeCh) === live.length - 1;
-      const mid = last ? g.peek / 2 : g.L - g.peek / 2;
+      const half = Math.max(g.peek / 2, 24); // a thin edge: still whole on the page
+      const mid = last ? half : g.L - half;
       bar.style.left = g.portrait ? 'auto' : mid + 'px';
       bar.style.right = g.portrait ? '12px' : 'auto';
       bar.style.top = g.portrait ? mid + 'px' : 'auto';
@@ -357,7 +359,8 @@
     if (p.parentNode) { try { p.parentNode.removeChild(p); } catch (_) {} }
   }
   // ---- the focus view (like the split view of foldables: one large, the next peeking in) ----
-  const PEEK = 0.1, PEEK_GAP = 8, PEEK_SCALE = 0.94, PEEK_DIM = 0.6;
+  let PEEK = 0.1; // of the long side (opts.peek: 5, 10 or 15 %)
+  const PEEK_GAP = 8, PEEK_SCALE = 0.94, PEEK_DIM = 0.6;
   const SLIDE = 'transform 460ms cubic-bezier(.2, 1.04, .3, 1), opacity 320ms ease-out';
   const still = () => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { return false; } };
   function focusGeometry(live) {
@@ -438,6 +441,7 @@
       travel: focusPlace(live, g, k, k)[axis] - focusPlace(live, g, i, k)[axis] };
     const el = paneEls.get(ch);
     if (el) el.style.opacity = '0.85'; // it answers the touch at once
+    tellLight(); // full quality from the touch on
   }
   function peekMove(e) {
     const d = peek;
@@ -469,9 +473,26 @@
     peekEnd(!d.moved || (flick > -0.3 && (flick > 0.3 || d.p > 0.35)));
   }
 
+  // A screen that only peeks in needs little: the computer sends it light (screen.policy light) until it
+  // is the large one. Full quality at once; light only after a moment, so going back and forth costs nothing.
+  let lightTold = '', lightTimer = null;
+  function tellLight() {
+    if (typeof TD.event !== 'function') return;
+    const want = !extras.size || viewMode !== 'focus' ? []
+      : orderedChannels().filter((ch) => ch !== activeCh && !(peek && peek.ch === ch));
+    const told = lightTold ? lightTold.split(',').map(Number) : [];
+    const tell = (list) => {
+      const key = list.join(',');
+      if (key !== lightTold) TD.event('light:' + (lightTold = key));
+    };
+    clearTimeout(lightTimer);
+    tell(told.filter((ch) => want.includes(ch)));
+    if (want.join(',') !== lightTold) lightTimer = setTimeout(() => tell(want), 800);
+  }
+
   function layoutPanes(animate = true) {
     if (peek) return; // the finger is moving them; peekEnd lays them out
-
+    tellLight();
     if (!extras.size) {
       const had = paneEls.size > 0;
       for (const ch of [...paneEls.keys()]) dropPane(ch);
@@ -622,6 +643,7 @@
     if (mode === viewMode) return;
     cancelInput();
     viewMode = mode;
+    if (typeof TD.event === 'function') TD.event('view:' + mode); // kept for the next time
     layoutPanes();
   }
   // A message to or from an extra screen (ch 1…3): each has its own peer connection and <video>.
@@ -658,6 +680,7 @@
     if (lab) { if (lab.parentNode) lab.parentNode.removeChild(lab); extraUi.labels.delete(ch); }
     if (peek) peek = null;
     if (activeCh === ch) activeCh = 0;
+    dropLost();
     layoutPanes();
   }
   function closeExtras() {
@@ -675,6 +698,7 @@
     views.clear();
     peek = null;
     activeCh = 0;
+    dropLost();
     layoutPanes();
   }
   function extraRecv(ch, msg) {
@@ -1016,6 +1040,11 @@
         if (viewGestures && (leavingTouchpad || (!wasDirect && real()))) resetLocalZoom();
         viewGestures = !!pc && supportsViewGestures();
         if (Number(msg.speed) > 0) speed = Number(msg.speed);
+        if ([5, 10, 15].includes(msg.peek) && msg.peek / 100 !== PEEK) { PEEK = msg.peek / 100; if (extras.size) layoutPanes(); }
+        if (!viewTold && (msg.view === 'focus' || msg.view === 'both')) { // as it was left, once: later opts keep the view in use
+          viewTold = true;
+          if (msg.view !== viewMode) { viewMode = msg.view; if (extras.size) layoutPanes(false); }
+        }
         tapClick = msg.tap === true;
         if (msg.pen === false && penOn) penLeave(); // switched off while it is near
         penOn = msg.pen !== false;
@@ -1059,10 +1088,18 @@
   function cancelFinger() {
     if (one) {
       clearTimeout(one.timer);
-      if (one.dragging) sendOn(one.ch || 0, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
+      if (one.dragging) dropDrag();
     }
     one = null; two = null;
   }
+  // The button goes up where the drag is now. Its screen went away: on the one it began on (or stream 0),
+  // where the pointer is, so the computer is never left holding it.
+  function dropDrag() {
+    const live = (ch) => !ch || extras.has(ch);
+    if (live(one.ch)) sendOn(one.ch || 0, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
+    else sendOn(live(one.from) ? one.from || 0 : 0, { t: 'in.mu', b: B.LEFT });
+  }
+  function dropLost() { if (one && one.ch && !extras.has(one.ch)) cancelFinger(); }
   function cancelViewTouch() { peekEnd(false); cancelFinger(); gesture = null; touches.clear(); }
   function fingerGeometry(ids) {
     const p = ids.map((id) => touches.get(id));
@@ -1266,10 +1303,8 @@
         const np = norm(e.clientX, e.clientY, true, over);
         if (np) {
           if (one.dragging) {
-            sendOn(one.ch, { t: 'in.mu', x: one.p.x, y: one.p.y, b: B.LEFT });
-            one.ch = over;
+            one.ch = over; // the button stays down: what is dragged comes along
             one.p = np;
-            sendOn(over, { t: 'in.md', x: np.x, y: np.y, b: B.LEFT });
             sendAt(over, np.x, np.y);
           } else {
             one.ch = over;
@@ -1287,6 +1322,7 @@
       clearTimeout(one.timer);
       if (!one.right) {
         one.dragging = true;
+        one.from = one.ch;
         sendOn(one.ch, { t: 'in.md', x: one.p.x, y: one.p.y, b: B.LEFT });
       }
     }
@@ -1354,7 +1390,11 @@
     });
   }
 
+  let lastTap = null; // { t, x, y, ch }: the last left click by a tap; a finger back at once and sliding drags
+  const TAP_DRAG_MS = 250, TAP_DRAG_PX = 60;
   function padDown(e, ch) {
+    const tap = lastTap;
+    lastTap = null;
     if (touches.size === 1) {
       const zoomed = touchpadZoom && viewOf(ch).zoom > 1;
       const r = zoomed ? drawn(ch) : null;
@@ -1367,7 +1407,8 @@
         // After a manual pan, keep the chosen view if the old pointer is offscreen.
         if (!b || cursorX < b.x || cursorX > b.x + b.w || cursorY < b.y || cursorY > b.y + b.h) reposition = norm(x, y, true, ch);
       } else followCursor(ch);
-      one = { ch, id: e.pointerId, sx: x, sy: y, lx: x, ly: y, t0: performance.now(), moved: false, right: false, held: false, reposition };
+      one = { ch, id: e.pointerId, sx: x, sy: y, lx: x, ly: y, t0: performance.now(), moved: false, right: false, held: false, reposition,
+        tap: !!tap && tap.ch === ch && performance.now() - tap.t < TAP_DRAG_MS && Math.hypot(x - tap.x, y - tap.y) < TAP_DRAG_PX };
       one.timer = setTimeout(() => {
         if (!one || one.moved) return;
         if (zoomed) one.held = true;
@@ -1405,8 +1446,15 @@
       one.moved = true;
       clearTimeout(one.timer);
       placePadPointer();
-      if (one.held) {
+      if (one.held || (one.tap && !one.right)) {
+        if (!one.held) { // a few pixels along: pressed on the very spot of the tap it would be a double click
+          const d = displayOf(ch), v = videoOf(ch) || video, len = Math.hypot(e.clientX - one.sx, e.clientY - one.sy);
+          cur.x = clamp01(cur.x + 4 * (e.clientX - one.sx) / len / (d ? d.w : v.videoWidth || 1920));
+          cur.y = clamp01(cur.y + 4 * (e.clientY - one.sy) / len / (d ? d.h : v.videoHeight || 1080));
+          TD.haptic();
+        }
         one.dragging = true;
+        one.from = ch;
         one.p = cur;
         sendOn(ch, { t: 'in.md', x: cur.x, y: cur.y, b: B.LEFT });
       }
@@ -1421,7 +1469,8 @@
     const ny = cur.y + (dy * g) / r.h;
     let next = { ch, x: clamp01(nx), y: clamp01(ny) };
     // Several screens: past the edge of this screen the pointer carries on into the one next to it.
-    if (extras.size && !one.dragging && (nx < 0 || nx > 1 || ny < 0 || ny > 1)) {
+    // So does what it drags: the button stays down on the computer, which has one pointer for all its screens.
+    if (extras.size && (nx < 0 || nx > 1 || ny < 0 || ny > 1)) {
       const crossed = crossChannel(ch, nx, ny);
       // In the focus view that slides the screens, so it takes a push, not a touch of the edge.
       one.push = (one.push || 0) + Math.hypot((nx - clamp01(nx)) * r.w, (ny - clamp01(ny)) * r.h);
@@ -1432,6 +1481,7 @@
       one.ch = next.ch;
       const nc = cursorOf(next.ch);
       nc.x = next.x; nc.y = next.y;
+      if (one.dragging) one.p = nc;
       setActive(next.ch);
     } else {
       cur.x = next.x; cur.y = next.y;
@@ -1453,6 +1503,7 @@
       const c = cursorOf(one.ch);
       sendOn(one.ch, { t: 'in.md', x: c.x, y: c.y, b: B.LEFT });
       sendOn(one.ch, { t: 'in.mu', x: c.x, y: c.y, b: B.LEFT });
+      lastTap = { t: performance.now(), x: e.clientX, y: e.clientY, ch: one.ch };
     }
     one = null;
   }
