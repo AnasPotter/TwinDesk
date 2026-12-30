@@ -69,6 +69,7 @@ const { MdnsHost, ipv4s } = require('./mdnshost.js');
 const { WebPush } = require('./webpush.js');
 const { AppsBus } = require('./appsbus.js');
 const { PluginNet } = require('./pluginnet.js');
+const { sendFile, stamp } = require('./webfiles.js');
 const { capName } = require('../received.js');
 const { ifaceFor, kindOf, isUsbLink, refreshPorts } = require('../lantype.js');
 
@@ -488,19 +489,21 @@ class WebHub extends EventEmitter {
         .replace(/<meta name="viewport"[^>]*>/, '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">')
         .replace(/(<script src=")/, '<link rel="stylesheet" href="/td-bridge.css"><script src="/td-bridge.js"></script>$1');
       res.writeHead(200, { ...head, 'Content-Type': MIME['.html'], 'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'" });
-      return res.end(html);
+      return res.end(stamp(html, this.self().version));
     }
     if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
       res.writeHead(404, { ...head, 'Content-Type': 'text/plain' });
       return res.end('Not found');
     }
-    res.writeHead(200, {
-      ...head, 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+    const ext = path.extname(file).toLowerCase();
+    const headers = {
+      ...head, 'Content-Type': MIME[ext] || 'application/octet-stream',
       'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss: http: https:; style-src 'self' 'unsafe-inline'",
       'Referrer-Policy': 'no-referrer',
-    });
-    if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(file).pipe(res);
+    };
+    if (ext !== '.html') return sendFile(req, res, file, headers);
+    res.writeHead(200, headers);
+    return res.end(req.method === 'HEAD' ? undefined : stamp(fs.readFileSync(file, 'utf8'), this.self().version));
   }
 
   // A file of a plugin's page (pluginnet.js). The page is a stranger here: an origin of its own (sandbox), its own
