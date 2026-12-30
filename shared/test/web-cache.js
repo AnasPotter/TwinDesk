@@ -103,6 +103,22 @@ const onDisk = (f) => fs.readFileSync(path.join(web, f));
   vm.runInNewContext(onDisk('lang/pick.js').toString(), { localStorage: { getItem: () => 'ar' }, navigator: {}, document: { currentScript: { src: 'http://x/lang/pick.js?v=2.0.0' }, write: (h) => wrote.push(h) } });
   assert.deepStrictEqual(wrote, ['<script src="/lang/ar.js?v=2.0.0"></script>']);
 
+  // …and app.js to the parts it loads later.
+  const loader = /^  const VER = .*\n  const script = .*$/m.exec(onDisk('app.js').toString().replace(/\r/g, ''));
+  assert.ok(loader, 'app.js loads its parts by version');
+  const added = [];
+  await vm.runInNewContext(`${loader[0]}\nscript('/deck.js')`, {
+    document: { currentScript: { src: 'http://x/app.js?v=2.0.0' }, head: { append: (e) => { added.push(e.src); e.onload(); } } }, el: (_, a) => a,
+  });
+  assert.deepStrictEqual(added, ['/deck.js?v=2.0.0']);
+
+  // ---- a page that can't be read just then (an update replacing it) is answered, not left waiting ----
+  const { readFileSync } = fs;
+  fs.readFileSync = (f, ...a) => { if (String(f).endsWith('index.html')) throw new Error('EBUSY'); return readFileSync(f, ...a); };
+  assert.strictEqual((await Promise.race([get('/'), new Promise((r) => { setTimeout(r, 3000, {}); })])).code, 500);
+  fs.readFileSync = readFileSync;
+  assert.strictEqual((await get('/')).code, 200);
+
   // ---- everything else stays no-store and uncompressed ----
   hub.certs = { ca: { certPem: '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----' } };
   for (const url of ['/api/ping', '/api/peers', '/manifest.webmanifest?h=d%3Dsecret', '/twindesk.mobileconfig', '/twindesk.cer', '/deck-lang/fr.js', '/share-target', '/none.js', '/pp/x/y.js', '/api/f/x']) {

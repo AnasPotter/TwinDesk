@@ -502,8 +502,9 @@ class WebHub extends EventEmitter {
       'Referrer-Policy': 'no-referrer',
     };
     if (ext !== '.html') return sendFile(req, res, file, headers);
+    const html = stamp(fs.readFileSync(file, 'utf8'), this.self().version); // before the head: a failed read is still answered
     res.writeHead(200, headers);
-    return res.end(req.method === 'HEAD' ? undefined : stamp(fs.readFileSync(file, 'utf8'), this.self().version));
+    return res.end(req.method === 'HEAD' ? undefined : html);
   }
 
   // A file of a plugin's page (pluginnet.js). The page is a stranger here: an origin of its own (sandbox), its own
