@@ -11,6 +11,9 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **A big list on a slow Wi-Fi arrives:** a computer connected to another one no longer drops the session in the middle of a big
+  message (its apps with their pictures, for one) and starts again, over and over (#904).
+
 ## Released
 
 ## 3.6.5

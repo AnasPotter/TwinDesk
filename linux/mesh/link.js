@@ -253,6 +253,7 @@ class Link {
     ws.on('upgrade', (res) => {
       ws.fp = P.normFingerprint(res.socket.getPeerCertificate().fingerprint256);
     });
+    ws.on('open', () => { if (ws._socket) ws._socket.on('data', () => { ws.lastBytes = Date.now(); }); }); // pieces of a big message: heard (#904)
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       ws.lastRx = Date.now();
@@ -623,11 +624,11 @@ class Link {
     const busy = this.busy();
     // Each socket on its own (a quiet fallback goes, the session lives on). A busy link pings every
     // PING_MS (each end measures the round trip); an idle one only when quiet for IDLE_PING_MS.
-    // Through Bluetooth a big message takes seconds: its bytes count as a sign of life.
+    // A big message takes seconds (Bluetooth, a slow Wi-Fi): bytes still arriving count as a sign of life.
     for (const ws of [this.ws, this.alt]) {
       if (!ws || !ws.transport) continue;
       const ble = ws.transport === 'ble';
-      let rx = Math.max(ws.lastRx || 0, (ble && this.ble && this.ble.lastDown) || 0);
+      let rx = Math.max(ws.lastRx || 0, ws.lastBytes || 0, (ble && this.ble && this.ble.lastDown) || 0);
       // Quiet links (shared/quiet.js): both ends idle, a ping every few minutes. Not through Bluetooth.
       if (!ble && ws.readyState === WebSocket.OPEN) {
         const q = Quiet.tick(ws, now, rx, (m) => { ws.send(JSON.stringify(m)); ws.lastTx = Date.now(); }, this.partner());

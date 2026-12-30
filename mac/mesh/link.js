@@ -489,6 +489,7 @@ class Link extends EventEmitter {
     this.upgradeCooldown.delete(cand.key);
     this.ws = ws;
     this.lastRx = this.lastTx = Date.now();
+    this._hearBytes(ws);
     // Old socket is no longer this.ws, so closing it will not emit 'closed' or disturb transfers/selection.
     if (originWs) {
       if (originWs.readyState === WebSocket.OPEN) originWs.close();
@@ -668,6 +669,7 @@ class Link extends EventEmitter {
     }
     this.status.rtt = null;
     this.lastTx = Date.now();
+    this._hearBytes(this.ws);
     this.timers.ping = setInterval(() => this._keepalive(), KEEPALIVE_TICK_MS);
     if (!this.unquiet) this.unquiet = Quiet.onChange(() => { if (this.authed) this._keepalive(); }); // a hold reaches the other end at once
     this.takeover = false;
@@ -807,13 +809,18 @@ class Link extends EventEmitter {
     }
   }
 
+  // The pieces of a big message still arriving count as a sign of life (#904).
+  _hearBytes(ws) {
+    if (ws._socket) ws._socket.on('data', () => { ws.lastBytes = Date.now(); });
+  }
+
   // Keep-alive: ping only when nothing was sent for the interval; a silent link is closed.
   _keepalive() {
     const now = Date.now();
     const busy = this.busy();
-    let rx = this.lastRx;
-    // Quiet links (shared/quiet.js): both ends idle, a ping every few minutes.
     const ws = this.ws;
+    let rx = Math.max(this.lastRx, (ws && ws.lastBytes) || 0);
+    // Quiet links (shared/quiet.js): both ends idle, a ping every few minutes.
     if (ws && ws.readyState === WebSocket.OPEN) {
       const q = Quiet.tick(ws, now, rx, (m) => this._raw(m), this.partner());
       if (q.quiet) {
