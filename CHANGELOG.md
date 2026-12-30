@@ -11,6 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **Drive with many files is ready much sooner after a reconnect:** it goes through its folder once, not once for every 1,000 files and every update.
+
 ## Released
 
 ## 3.6.5

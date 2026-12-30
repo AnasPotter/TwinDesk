@@ -379,13 +379,19 @@ class Drive extends EventEmitter {
   // an entry was left for later (it changed here meanwhile, or is here but not scanned yet): only
   // the same entry again settles it, so the other side mustn't take this as having it all.
   // from: the link they came by ('changed' then says what it knows already).
-  merge(remote, peerName = '', from = null) {
-    return this._run(() => this._merge(remote, peerName, from));
+  // look: scan the folder first. Without it (the rest of an index, an update) only the files these
+  // entries would change are looked at, and the folder is scanned only when one isn't as the index
+  // says: a scan for each message was minutes of them for 50,000 files.
+  merge(remote, peerName = '', from = null, look = true) {
+    return this._run(() => this._merge(remote, peerName, from, look));
   }
 
-  async _merge(remote, peerName, from) {
+  async _merge(remote, peerName, from, look) {
     if (this.state === 'off') return withDeferred([], true); // nothing merged
-    await this._scan(); // what's here first, so a change made a moment ago counts
+    // What's here first, so a change made a moment ago counts. Once at most: a file that can't be read
+    // now can't be after a second scan either, and what changes after it is caught where it's touched.
+    let scanned = look;
+    if (look) await this._scan();
     const pulls = [];
     const changed = [];
     const told = new Map(); // path -> the version the other device has
@@ -398,7 +404,12 @@ class Drive extends EventEmitter {
         if (!R.d) this.skipped.add(R.p);
         continue;
       }
-      const L = this.index.get(R.p);
+      let L = this.index.get(R.p);
+      if (!scanned && !(L && ['eq', 'lt'].includes(cmp(R.v, L.v))) && !(await this._asIndexed(R.p, L))) {
+        scanned = true;
+        await this._scan();
+        L = this.index.get(R.p);
+      }
       if (!L) {
         if (R.d) { this.index.set(R.p, R); changed.push(R); } // a deletion of something never here: remembered, and passed on
         else if (await this._exists(R.p)) { // there, but not seen yet (a scan will): a conflict later
@@ -482,6 +493,23 @@ class Drive extends EventEmitter {
 
   async _exists(rel) {
     try { await fsp.lstat(this.abs(rel)); return true; } catch { return false; }
+  }
+
+  // Whether a scan would find nothing new at rel: the file L says, or none when L says none.
+  async _asIndexed(rel, L) {
+    const abs = this.abs(rel);
+    try {
+      const st = await fsp.lstat(abs);
+      if (!L || L.d || !st.isFile() || st.size !== L.s || Math.floor(st.mtimeMs) !== L.m) return false;
+      if (this.platform !== 'darwin' && this.platform !== 'win32') return true;
+      // Renamed to the same name in another case, it still answers to the old one here.
+      const real = (await fsp.realpath(abs)).split(path.sep).join('/').normalize('NFC');
+      return real.endsWith('/' + rel);
+    } catch (e) {
+      if (e.code !== 'ENOENT' || (L && !L.d)) return false;
+      const nfd = rel.normalize('NFD'); // there under its other normalization, not seen yet
+      return nfd === rel || !(await fsp.lstat(path.join(this.folder, ...nfd.split('/'))).catch(() => null));
+    }
   }
 
   // The file is still what the index says (size and mtime), or gone.
