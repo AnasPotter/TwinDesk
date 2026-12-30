@@ -280,7 +280,10 @@ class Screen(core: Core) : Feature(core) {
     // multi: the viewer takes extra streams (ch 1…3); all: show every real monitor of the computer
     // together (Windows one-to-one and Multi-device; other computers ignore it and mirror one screen).
     private fun mainPolicy(w: Int, hpx: Int): JSONObject =
-        msg("screen.policy", "accept" to true, "width" to w, "height" to hpx, "multi" to true, "all" to true)
+        msg("screen.policy", "accept" to true, "width" to w, "height" to hpx, "multi" to true, "all" to allScreens)
+
+    // Screen › All screens; off: only the screen the computer mirrors, for less data.
+    val allScreens get() = core.store.flag("screen.all", true)
 
     private fun extraPolicy(ch: Int): JSONObject {
         val m = msg("screen.policy", "accept" to true, "ch" to ch)
@@ -807,7 +810,7 @@ class Screen(core: Core) : Feature(core) {
         lastInfo = null
         val h = this.host
         if (h != null) {
-            for (ch in extraChannels) h.post(msg("stream.stop", "ch" to ch))
+            for (ch in extraChannels) h.post(msg("screen.state", "ch" to ch, "on" to false))
             h.post(msg("stream.stop"))
         }
         extraChannels.clear()
@@ -852,7 +855,7 @@ class Screen(core: Core) : Feature(core) {
         spaceNote = ""
         val h = host
         if (h != null) {
-            for (ch in extraChannels) h.post(msg("stream.stop", "ch" to ch))
+            for (ch in extraChannels) h.post(msg("screen.state", "ch" to ch, "on" to false))
             h.post(msg("stream.stop"))
             h.post(msg("viewer.input", "on" to false))
         }
@@ -878,7 +881,7 @@ class Screen(core: Core) : Feature(core) {
                     return true
                 }
                 "stream.info" -> { host?.post(m); return true }
-                "stream.stop" -> { extraChannels.remove(ch); host?.post(m); core.changed(); return true }
+                "stream.stop" -> { host?.post(m); return true } // it may start again at once; screen.state says when it is gone
                 "rtc.ice" -> { host?.post(m); return true }
                 else -> return false
             }

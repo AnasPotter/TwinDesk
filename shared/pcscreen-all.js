@@ -95,6 +95,22 @@ class PcScreenAll {
     }
   }
 
+  // A setting changed (quality, resolution, frame rate, capture, Playback): the other monitors too.
+  apply() {
+    return Promise.all([...this.extras.values()].map((pc) => pc.apply()));
+  }
+
+  // Receive input switched off: what is held down on them is let go.
+  applyInput() {
+    for (const pc of this.extras.values()) pc.applyInput();
+  }
+
+  // The other monitors being sent now, for the Share screen page.
+  view() {
+    return [...this.extras].filter(([, pc]) => pc.mode !== 'off')
+      .map(([ch, pc]) => ({ ch, monitor: String(pc.monitorId || ''), status: pc.status.status, error: pc.status.error, stats: pc.stats || null }));
+  }
+
   shutdown() {
     for (const pc of this.extras.values()) {
       try { if (typeof pc.shutdown === 'function') pc.shutdown(); } catch (_) { /* quitting */ }

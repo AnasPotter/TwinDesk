@@ -1,7 +1,7 @@
 ﻿// TwinDesk - Copyright (C) 2026 inukaasith. GPL-3.0, see LICENSE.
 // The phone viewer with several screens of the computer (shared/screen-ch.js, screen.policy multi + all):
-// each extra stream has its own <video> in a pane; portrait stacks the screens, landscape puts them side by side;
-// All / 1 / 2 picks the layout, the touchpad has one pointer that crosses from screen to screen by itself
+// each extra stream has its own <video> in a pane. Focus view: one screen large, the next peeking in (tap, drag or
+// push the pointer to slide it in); All: portrait stacks the screens, landscape puts them side by side; the touchpad has one pointer that crosses from screen to screen by itself
 // (in.* carries that screen's ch), pinch zooms the screen under the fingers, and an extra stream stopping
 // removes its pane and restores the single full-screen viewer.
 'use strict';
@@ -100,6 +100,8 @@ const videoInPane = (p) => p.children.find((c) => c.tagName === 'VIDEO');
 const extraPaneOf = (f) => panes(f).find((p) => videoInPane(p) !== f.main);
 const extraVideoOf = (f) => { const p = extraPaneOf(f); return p ? videoInPane(p) : null; };
 const px = (v) => parseFloat(v);
+const at = (p) => { const [x, y, s] = p.style.transform.match(/-?[0-9.]+/g).map(Number); return { x, y, s, w: px(p.style.width), h: px(p.style.height) }; };
+const barOf = (f) => f.body.children.find((c) => c.id === 'td-screens');
 const nums = (s) => s.match(/-?[0-9.]+/g).map(Number);
 
 async function setupMulti(f, opts = {}) {
@@ -117,6 +119,7 @@ async function setupMulti(f, opts = {}) {
   recv({ t: 'rtc.offer', session: 21, ch: 1, viewerGeneration: 5, sdp: 'extra' });
   await tick();
   f.peers[1].ontrack({ track: { kind: 'video' }, receiver: {} });
+  if (!opts.focus) barOf(f).children[0].dispatch('click'); // All
   return { extraVideo: extraVideoOf(f), extraPane: extraPaneOf(f), mainPane: paneOf(f, f.main) };
 }
 
@@ -150,51 +153,48 @@ async function layoutAndSingleView() {
   assert.strictEqual(extraVideo.muted, true, 'extras carry no sound');
   assert.ok(f.sent.some((m) => m.t === 'rtc.answer' && m.session === 21 && m.ch === 1), 'extra answer carries ch 1');
 
-  // Portrait: stacked (the left monitor on top, stream 0 under it), one pill with All / 1 / 2.
-  assert.strictEqual(px(extraPane.style.top), 0, 'left monitor on top in portrait');
-  assert.strictEqual(px(extraPane.style.height), 399);
-  assert.strictEqual(px(mainPane.style.top), 401, 'main monitor under it');
-  assert.strictEqual(px(mainPane.style.height), 399);
-  assert.strictEqual(px(mainPane.style.width), 400);
-  assert.strictEqual(extraVideo.style.position, 'absolute', 'the video fills its pane, clipped by it');
-  assert.strictEqual(mainPane.classList.contains('td-on'), true, 'the screen the pointer is on is marked');
-  const bar = f.body.children.find((c) => c.id === 'td-screens');
-  assert.ok(bar && bar.style.display === '', 'the screen picker is shown');
-  assert.deepStrictEqual(bar.children.map((b) => b.textContent), ['All', '1', '2']);
-  assert.ok(bar.children[0]._inControls = true);
+  // It starts in the focus view: stream 0 large, the left monitor peeking in at the top (portrait), one All button.
+  assert.deepStrictEqual(at(mainPane), { x: 0, y: 88, s: 1, w: 400, h: 712 }, 'the main monitor is large, at the bottom');
+  assert.ok(at(extraPane).s < 1 && Number(extraPane.style.opacity) < 1, 'the other one is smaller and dimmed');
+  assert.strictEqual(Math.round(at(extraPane).y + 356 + (225 * at(extraPane).s) / 2), 80, 'its picture ends 10% into the page');
+  const bar = barOf(f);
+  assert.ok(bar && bar.style.display === '', 'the button is shown');
+  assert.deepStrictEqual(bar.children.map((b) => b.textContent), ['All']);
 
-  // Tap "1": only the left monitor, full screen; the touchpad now drives ch 1.
-  bar.children[1].dispatch('click');
-  assert.strictEqual(mainPane.style.display, 'none', 'stream 0 hidden in single view');
-  assert.strictEqual(px(extraPane.style.left), 0);
-  assert.strictEqual(px(extraPane.style.width), 400);
-  assert.strictEqual(px(extraPane.style.height), 800);
+  // All, portrait: stacked, the left monitor on top; then side by side in landscape.
+  bar.children[0].dispatch('click');
+  assert.deepStrictEqual(at(extraPane), { x: 0, y: 0, s: 1, w: 400, h: 399 }, 'left monitor on top in portrait');
+  assert.deepStrictEqual(at(mainPane), { x: 0, y: 401, s: 1, w: 400, h: 399 }, 'main monitor under it');
+  assert.strictEqual(extraVideo.style.position, 'absolute', 'the video is inside its pane, clipped by it');
+  assert.strictEqual(mainPane.classList.contains('td-on'), true, 'the screen the pointer is on is marked');
+  assert.deepStrictEqual(bar.children.map((b) => b.textContent), ['1', '2']);
+  f.resize(800, 400);
+  assert.deepStrictEqual(at(extraPane), { x: 0, y: 0, s: 1, w: 399, h: 400 });
+  assert.deepStrictEqual(at(mainPane), { x: 401, y: 0, s: 1, w: 399, h: 400 }, 'side by side on a wide screen');
+
+  // "1": the focus view on the left monitor; the touchpad now drives ch 1.
+  bar.children[0].dispatch('click');
+  assert.deepStrictEqual(at(extraPane), { x: 0, y: 0, s: 1, w: 712, h: 400 });
+  let n = f.sent.length;
   f.pointer('pointerdown', 1, 150, 300);
   f.pointer('pointermove', 1, 180, 320);
   f.pointer('pointerup', 1, 180, 320);
-  assert.ok(f.sent.some((m) => m.t === 'in.mm' && m.ch === 1), 'the touchpad sends in.mm to ch 1');
-  assert.ok(!f.sent.some((m) => m.t === 'in.md' && m.ch === 1 && false));
-  // Back to both, then portrait/landscape layout follows the phone.
-  bar.children[0].dispatch('click');
-  f.resize(800, 400);
-  assert.strictEqual(px(extraPane.style.left), 0);
-  assert.strictEqual(px(extraPane.style.width), 399);
-  assert.strictEqual(px(extraPane.style.height), 400);
-  assert.ok(px(mainPane.style.left) > 400, 'side by side on a wide screen');
-  assert.strictEqual(px(mainPane.style.width), 399);
-  assert.strictEqual(mainPane.style.display, '');
-  // Pick the main screen and back to All: the touchpad drives stream 0 (no ch).
-  bar.children[2].dispatch('click');
-  bar.children[0].dispatch('click');
-  const before = f.sent.length;
-  f.pointer('pointerdown', 2, 600, 200);
-  f.pointer('pointermove', 2, 630, 220);
-  f.pointer('pointerup', 2, 630, 220);
-  const moves = f.sent.slice(before).filter((m) => m.t === 'in.mm');
-  assert.ok(moves.length > 0 && moves.every((m) => !('ch' in m)), 'the main screen sends stream 0 input');
+  let moves = f.sent.slice(n).filter((m) => m.t === 'in.mm');
+  assert.ok(moves.length > 0 && moves.every((m) => m.ch === 1), 'the touchpad sends in.mm to ch 1');
 
-  // The extra stream stops: its pane goes, the single full-screen viewer is back.
+  // A setting changed on the computer: the stream stops and starts again, the pane, its place and the view stay.
+  const place = extraPane.style.transform;
   recv({ t: 'stream.stop', ch: 1, session: 21 });
+  assert.strictEqual(extraPeer.connectionState, 'closed');
+  recv({ t: 'rtc.offer', session: 22, ch: 1, viewerGeneration: 5, sdp: 'again' });
+  await tick();
+  f.peers[2].ontrack({ track: { kind: 'video' }, receiver: {} });
+  assert.strictEqual(extraPaneOf(f), extraPane);
+  assert.strictEqual(extraPane.style.transform, place, 'the same screen, large, on the same side');
+  assert.ok(f.sent.some((m) => m.t === 'rtc.answer' && m.session === 22 && m.ch === 1));
+
+  // The extra screen goes: its pane too, the single full-screen viewer is back.
+  recv({ t: 'screen.state', ch: 1, on: false });
   assert.strictEqual(extraPaneOf(f), undefined, 'extra pane removed');
   assert.strictEqual(panes(f).length, 0, 'no pane wrappers left');
   assert.strictEqual(f.main.parentNode, f.body, 'the main video is back on the page');
@@ -210,6 +210,80 @@ async function layoutAndSingleView() {
   f.pointer('pointerup', 4, 230, 420);
   const moves3 = f.sent.slice(before3).filter((m) => m.t === 'in.mm');
   assert.ok(moves3.length > 0 && moves3.every((m) => !('ch' in m)), 'single view input is stream 0 again');
+}
+
+async function focusViewSlides() {
+  const f = fixture(800, 400);
+  const { extraPane, mainPane } = await setupMulti(f, { focus: true });
+  const large = (p) => at(p).s === 1 && p.style.opacity === '1';
+  const input = (n) => f.sent.slice(n).filter((m) => m.t.startsWith('in.'));
+  assert.ok(large(mainPane) && !large(extraPane));
+
+  // A tap on the peeking edge slides it in; the computer gets no click, only its pointer moved there.
+  let n = f.sent.length;
+  f.pointer('pointerdown', 1, 20, 200);
+  f.pointer('pointerup', 1, 20, 200);
+  assert.ok(large(extraPane) && !large(mainPane), 'the tapped screen is the large one');
+  assert.ok(extraPane.style.transition.includes('transform'), 'it slides');
+  assert.deepStrictEqual(input(n).map((m) => [m.t, m.ch]), [['in.mm', 1]]);
+
+  // A drag moves both with the finger; let go early it springs back, let go late it completes.
+  const rest = at(mainPane).x;
+  f.pointer('pointerdown', 2, 780, 200);
+  f.pointer('pointermove', 2, 760, 200);
+  f.pointer('pointermove', 2, 660, 200);
+  assert.ok(Math.abs(at(mainPane).x - (rest - 100)) < 1, 'it follows the finger');
+  assert.strictEqual(mainPane.style.transition, 'none');
+  f.advance(200);
+  f.pointer('pointerup', 2, 660, 200);
+  assert.ok(large(extraPane) && at(mainPane).x === rest, 'too short: back where it was');
+  f.pointer('pointerdown', 3, 780, 200);
+  f.pointer('pointermove', 3, 760, 200);
+  f.pointer('pointermove', 3, 400, 200);
+  f.advance(200);
+  f.pointer('pointerup', 3, 400, 200);
+  assert.ok(large(mainPane), 'far enough: it is the large one');
+
+  // Cancelled by the system: back.
+  f.pointer('pointerdown', 4, 20, 200);
+  f.pointer('pointermove', 4, 40, 200);
+  f.pointer('pointermove', 4, 400, 200);
+  f.pointer('pointercancel', 4, 400, 200);
+  assert.ok(large(mainPane) && !large(extraPane));
+
+  // The pointer: touching its screen's edge does nothing, a push past it slides the view along.
+  f.pointer('pointerdown', 5, 700, 200);
+  for (let x = 690; x >= 460; x -= 10) f.pointer('pointermove', 5, x, 200);
+  for (let i = 0; i < 40 && f.sent[f.sent.length - 1].x > 0; i++) f.pointer('pointermove', 5, 460 - i * 5, 200);
+  assert.ok(large(mainPane), 'at the edge it stays');
+  for (let x = 250; x >= 100; x -= 10) f.pointer('pointermove', 5, x, 200);
+  f.pointer('pointerup', 5, 100, 200);
+  assert.ok(large(extraPane), 'pushed past it, the other screen slides in');
+  assert.strictEqual(f.sent[f.sent.length - 1].ch, 1);
+
+  // A pen on the peeking edge brings it in; its strokes don't reach the computer until it lifts.
+  n = f.sent.length;
+  const pen = { pointerType: 'pen', buttons: 1, pressure: 0.5 };
+  f.pointer('pointerdown', 9, 780, 200, pen);
+  f.pointer('pointermove', 9, 500, 200, pen);
+  f.pointer('pointerup', 9, 500, 200, { ...pen, buttons: 0 });
+  assert.ok(large(mainPane));
+  assert.ok(input(n).every((m) => !m.pen), 'no stroke');
+  f.pointer('pointerdown', 9, 500, 200, pen);
+  f.pointer('pointerup', 9, 500, 200, { ...pen, buttons: 0 });
+  assert.ok(input(n).some((m) => m.t === 'in.md' && m.pen), 'the next one writes');
+  f.pointer('pointercancel', 9, 500, 200, pen); // out of range
+  f.advance(5000);
+  f.pointer('pointerdown', 10, 20, 200);
+  f.pointer('pointerup', 10, 20, 200);
+  assert.ok(large(extraPane));
+
+  // The extra screen going away mid-drag leaves the single viewer.
+  f.pointer('pointerdown', 6, 780, 200);
+  f.pointer('pointermove', 6, 600, 200);
+  f.recv({ t: 'screen.state', ch: 1, on: false });
+  f.pointer('pointerup', 6, 600, 200);
+  assert.strictEqual(panes(f).length, 0);
 }
 
 async function pointerCrossesWithoutPicking() {
@@ -330,6 +404,7 @@ async function pinchZoomPerScreen() {
 
 async function main() {
   await layoutAndSingleView();
+  await focusViewSlides();
   await pointerCrossesWithoutPicking();
   await pinchZoomPerScreen();
   console.log('viewer-multi ok');

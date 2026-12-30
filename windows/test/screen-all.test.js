@@ -137,3 +137,37 @@ test('the phone asks for every screen: stream 0 mirrors the main monitor, ch 1 t
   assert.ok(f.sent.some((m) => m.t === 'screen.state' && m.ch === 1 && m.on === false), 'extra state off on ch 1');
   f.all.shutdown();
 });
+
+test('a setting changed while every screen is shown reaches the other monitor too', async () => {
+  const f = fixture();
+  f.link.emit('screen.policy', { t: 'screen.policy', accept: true, width: 800, height: 600, multi: true, all: true });
+  f.link.emit('screen.ctl', { t: 'screen.ctl', share: true, mode: 'mirror' });
+  await settle();
+  f.link.emit('screen.policy', { t: 'screen.policy', accept: true, ch: 1, width: 800, height: 600 });
+  await settle();
+  const last = (ch) => [...f.starts.values()].filter((s) => s.ch === ch).at(-1);
+  assert.equal(last(1).mbps, 20);
+  Object.assign(f.settings.pcScreen, { mbps: 50, fps: 30 });
+  await Promise.all([f.primary.apply(), f.all.apply()]);
+  await settle();
+  for (const ch of [0, 1]) assert.deepEqual([last(ch).mbps, last(ch).fps], [50, 30], `ch ${ch}`);
+  const n = f.starts.size;
+  await f.all.apply();
+  assert.equal(f.starts.size, n, 'nothing changed: the stream goes on');
+  assert.deepEqual(f.all.view().map((o) => [o.ch, o.monitor]), [[1, '2']]);
+  f.settings.pcScreen.sound = false;
+  await f.all.apply();
+  assert.equal(f.starts.size, n, 'the sound is stream 0’s: the other monitor goes on');
+  let released = 0;
+  f.extras[0].input.release = () => { released++; };
+  f.settings.pcScreen.input = false;
+  f.all.applyInput();
+  assert.equal(released, 1, 'Receive input off lets go there too');
+  // The phone's All screens switched off: only stream 0 is left.
+  f.link.emit('screen.policy', { t: 'screen.policy', accept: true, width: 800, height: 600, multi: true, all: false });
+  await settle();
+  assert.equal(f.extras[0].mode, 'off');
+  assert.equal(f.primary.mode, 'mirror');
+  assert.deepEqual(f.all.view(), []);
+  f.all.shutdown();
+});

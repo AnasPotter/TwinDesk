@@ -15,18 +15,27 @@
 > ### This fork: every PC monitor on your phone at once
 >
 > Based on upstream TwinDesk 3.6.5. On a Windows PC with two or more monitors, the Android phone viewer
-> now shows **all real monitors together** instead of only one — or lets you pick one to view alone:
+> now shows **all real monitors** in a focus view — one screen large, the next peeking from the edge —
+> with an **All** button that shows every screen at once:
 >
-> - **Portrait:** the monitors are stacked vertically, in the same arrangement as the PC's displays.
-> - **Landscape:** the monitors sit side by side.
-> - **Picker (`All | 1 | 2 …`):** a small pill at the bottom shows every screen, or one screen full size.
+> - **Focus view (default):** the screen the pointer is on is large, and the next monitor peeks in from
+>   the edge, about 10% of the phone's length (right/left edge in landscape, bottom/top edge in portrait),
+>   dimmed and slightly smaller.
+> - **Switch screens:** tap the peeking edge, or drag it, and that screen slides in as the large one; the
+>   old one becomes the peeking edge. The drag follows the finger and a flick finishes it.
+> - **Touchpad:** pushing the pointer past the edge of the large screen toward the other monitor slides
+>   the view there too (a small push is needed, so it doesn't flip by accident).
+> - **All (`All | 1 | 2 …`):** a small **All** button sits on the peeking edge and shows every screen at
+>   once (stacked in portrait, side by side in landscape). There, buttons `1` / `2` … go back to the focus
+>   view on that screen. The old "one screen alone, full screen" view is gone.
 > - **One pointer across all screens:** in Touchpad mode the mouse is one pointer over the whole desktop.
 >   Slide your finger and it crosses from one monitor to the next at the edge where the PC's displays meet
 >   (there is no need to pick a pane first); tap clicks where the pointer is. Direct touch drives the pane
 >   under the finger, and the keyboard goes to the current screen.
+> - **All screens switch:** the phone's Screen page can turn this off to get one screen only, for less data. Quality, resolution,
+>   frame rate and encoder set on the PC apply to every screen; the bitrate is per screen.
 > - **Pinch to zoom:** two fingers zoom the screen under them (each screen keeps its own zoom and pan),
->   three fingers pan the zoomed view, and two fingers scroll the screen under them. Works in single-screen
->   view too.
+>   three fingers pan the zoomed view, and two fingers scroll the screen under them. Works in both views.
 > - **Mirror / Extend still work:** Extend shows the single virtual monitor, Mirror brings all real
 >   monitors back. Extra streams carry no sound (sound stays on the main stream).
 > - **How it works:** the phone viewer sends `screen.policy` with `multi: true, all: true`. The Windows PC

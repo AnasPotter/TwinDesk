@@ -15,8 +15,9 @@
 //           shows the computer's own ink
 //   soft keyboard: what is typed goes as keys (the app's Keyboard button shows it)
 //   several screens: the computer's other monitors come as extra streams (ch 1…3, shared/screen-ch.js),
-//           each with its own <video>; portrait stacks them, landscape puts them side by side, and
-//           the All / 1 / 2 picker shows every screen, or one alone (touch and pointer follow the pane)
+//           each with its own <video>. Focus view: the screen the pointer is on is large and the next one
+//           peeks in from the edge (tap or drag it, or push the pointer past the edge, and it slides in);
+//           All: every screen at once, stacked in portrait, side by side in landscape
 // The app talks to it through window.TD (send, ready, …) and window.tdRecv(message).
 // Written for WebView 72 and later (no ?., ??, Array.at): TwinDesk TV runs it on TVs whose WebView is old (android-tv/).
 'use strict';
@@ -76,13 +77,14 @@
   let detailRevision = 0;
   let detailHeight = 0;
   // Extra monitors of the computer (shared/screen-ch.js), each its own stream and <video>. With any extra
-  // shown the viewer lays the screens out: stacked in portrait, side by side in landscape.
+  // shown the viewer lays the screens out along the phone's long side (layoutPanes).
   const extras = new Map(); // ch -> { ch, state, info, pc, session, pending, stream, video }
   let mainState = null; // stream 0's screen.state (its display, for the order of the screens)
   const extraUi = { bar: null, labels: new Map() };
   let activeCh = 0; // the screen the touchpad/pointer drives now
-  let viewMode = 'both'; // 'both' | a ch shown alone
+  let viewMode = 'focus'; // 'focus': activeCh large, its neighbours peeking in · 'both': every screen at once
   let paneBoxes = new Map(); // ch -> { x, y, w, h }: where each screen is drawn now
+  const paneAt = new Map(); // ch -> { x, y, w, h, s, o }: the pane's place, scale and opacity as last set
   const paneEls = new Map(); // ch -> wrapper div (clips a zoomed screen to its pane) while extras are shown
   // Pinch/pan state of each screen while extras are shown; with one screen the legacy zoom/panX/panY
   // globals stay in charge (viewOf returns an object reading and writing them).
@@ -217,9 +219,20 @@
       video.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
       return;
     }
+    fitVideo(ch);
     v.style.transform = `translate(${st.panX}px, ${st.panY}px) scale(${st.zoom})`;
   }
-  window.addEventListener('resize', () => { if (viewGestures) cancelViewTouch(); if (extras.size) layoutPanes(); applyViewport(); scheduleDetail(); });
+  // The <video> is exactly its picture (no letterbox in it), so its corners can be rounded.
+  function fitVideo(ch) {
+    const v = videoOf(ch), b = boxOf(ch), r = fitRect(ch);
+    if (!v || !b) return;
+    const set = (k, val) => { if (v.style[k] !== val) v.style[k] = val; };
+    set('left', r ? (r.x - b.x) + 'px' : '0');
+    set('top', r ? (r.y - b.y) + 'px' : '0');
+    set('width', r ? r.w + 'px' : '100%');
+    set('height', r ? r.h + 'px' : '100%');
+  }
+  window.addEventListener('resize', () => { if (viewGestures || peek) cancelViewTouch(); if (extras.size) layoutPanes(false); applyViewport(); scheduleDetail(); });
 
   function setOverlay(t) {
     overlay.textContent = t || '';
@@ -228,7 +241,7 @@
 
   // ---- several screens of the computer (shared/screen-ch.js: extras ch 1…3) ----
   // The panes are in the computer's own arrangement (screen.state display x, y) when it said it; else
-  // stream 0 first, then the channels. Portrait stacks them, landscape puts them side by side.
+  // stream 0 first, then the channels.
   function orderedChannels() {
     const chs = [0, ...[...extras.keys()].sort((a, b) => a - b)];
     const pos = (ch) => {
@@ -255,22 +268,42 @@
     extraUi.bar = bar;
     return bar;
   }
+  let controlsKey = '';
   function updateControls() {
     if (!extraUi.bar && !extras.size) return;
     const bar = ensureControls();
     if (!extras.size) { bar.style.display = 'none'; return; }
     bar.style.display = '';
+    const live = orderedChannels();
+    const focus = viewMode === 'focus';
+    if (bar.classList) bar.classList.toggle('td-small', focus);
+    if (focus) { // on the peeking edge, where it covers nothing in use
+      const g = focusGeometry(live), last = live.indexOf(activeCh) === live.length - 1;
+      const mid = last ? g.peek / 2 : g.L - g.peek / 2;
+      bar.style.left = g.portrait ? 'auto' : mid + 'px';
+      bar.style.right = g.portrait ? '12px' : 'auto';
+      bar.style.top = g.portrait ? mid + 'px' : 'auto';
+      bar.style.bottom = g.portrait ? 'auto' : '14px';
+      bar.style.transform = g.portrait ? 'translateY(-50%)' : 'translateX(-50%)';
+    } else {
+      bar.style.left = '50%'; bar.style.right = 'auto'; bar.style.top = 'auto'; bar.style.bottom = '18px';
+      bar.style.transform = 'translateX(-50%)';
+    }
+    // The buttons are made again only when they change: a new one under a finger loses its tap.
+    const key = viewMode + ':' + live.join(',');
+    if (key === controlsKey) return;
+    controlsKey = key;
     bar.textContent = '';
-    const mk = (mode, label) => {
+    const mk = (label, go) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'td-scr-btn' + (viewMode === mode ? ' on' : '');
+      b.className = 'td-scr-btn';
       b.textContent = label;
-      b.addEventListener('click', (e) => { e.stopPropagation(); setViewMode(mode); });
+      b.addEventListener('click', (e) => { e.stopPropagation(); go(); });
       bar.appendChild(b);
     };
-    mk('both', t('All'));
-    orderedChannels().forEach((ch, i) => mk(ch, String(i + 1)));
+    if (focus) mk(t('All'), () => setViewMode('both'));
+    else live.forEach((ch, i) => mk(String(i + 1), () => { focusOn(ch); setViewMode('focus'); }));
   }
   function placeLabel(ch, box, n) {
     let el = extraUi.labels.get(ch);
@@ -310,10 +343,6 @@
     if (p) return p;
     p = document.createElement('div');
     p.className = 'td-pane';
-    p.style.position = 'fixed';
-    p.style.zIndex = '0';
-    p.style.overflow = 'hidden';
-    p.style.background = '#000';
     document.body.appendChild(p);
     paneEls.set(ch, p);
     return p;
@@ -322,11 +351,127 @@
     const p = paneEls.get(ch);
     if (!p) return;
     paneEls.delete(ch);
+    paneAt.delete(ch);
     const v = videoEl || (ch === 0 ? video : (extras.get(ch) || {}).video || null);
     if (v && v.parentNode === p) { try { p.removeChild(v); } catch (_) {} }
     if (p.parentNode) { try { p.parentNode.removeChild(p); } catch (_) {} }
   }
-  function layoutPanes() {
+  // ---- the focus view (like the split view of foldables: one large, the next peeking in) ----
+  const PEEK = 0.1, PEEK_GAP = 8, PEEK_SCALE = 0.94, PEEK_DIM = 0.6;
+  const SLIDE = 'transform 460ms cubic-bezier(.2, 1.04, .3, 1), opacity 320ms ease-out';
+  const still = () => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { return false; } };
+  function focusGeometry(live) {
+    const W = Math.max(0, window.innerWidth), H = Math.max(0, window.innerHeight);
+    const portrait = H >= W;
+    const L = portrait ? H : W;
+    const peek = Math.round(L * PEEK);
+    // Every pane has the same size whichever is large, so a slide only moves them (no layout, no new textures).
+    const A = Math.max(1, L - (live.length > 2 ? 2 : 1) * (peek + PEEK_GAP));
+    return { W, H, portrait, L, peek, A, w: portrait ? W : A, h: portrait ? A : H };
+  }
+  function pictureIn(ch, w, h) {
+    const v = videoOf(ch);
+    const vw = (v && v.videoWidth) || w, vh = (v && v.videoHeight) || h;
+    const k = Math.min(w / vw, h / vh);
+    return { w: vw * k, h: vh * k };
+  }
+  // Where pane k is while pane i is the large one.
+  function focusPlace(live, g, i, k) {
+    const ch = live[k];
+    const s = k === i ? 1 : PEEK_SCALE;
+    let off;
+    if (k === i) off = i === 0 ? 0 : i === live.length - 1 ? g.L - g.A : g.peek + PEEK_GAP;
+    else {
+      // The picture's own edge peeks in, not the empty band beside it.
+      const pic = pictureIn(ch, g.w, g.h);
+      const len = Math.min(g.A, (g.portrait ? pic.h : pic.w) * viewOf(ch).zoom) * s;
+      const start = k > i ? g.L - g.peek + (k - i - 1) * g.L : g.peek - (i - k - 1) * g.L - len;
+      off = start - (g.A - len) / 2;
+    }
+    return { x: g.portrait ? 0 : off, y: g.portrait ? off : 0, w: g.w, h: g.h, s, o: k === i ? 1 : PEEK_DIM };
+  }
+  const writePane = (p, a) => {
+    p.style.transform = `translate(${a.x}px, ${a.y}px) scale(${a.s})`;
+    p.style.opacity = String(a.o);
+  };
+  function movePane(ch, to, animate) {
+    const p = paneEls.get(ch);
+    if (!p) return;
+    const was = paneAt.get(ch);
+    if (was && ['x', 'y', 'w', 'h', 's', 'o'].every((k) => Math.abs(was[k] - to[k]) < 0.01)) return;
+    paneAt.set(ch, to);
+    if (!was || was.w !== to.w || was.h !== to.h) {
+      p.style.transition = 'none';
+      p.style.width = to.w + 'px'; p.style.height = to.h + 'px';
+      if (was && animate) { // a new size: start from where the picture was, as large as it was
+        const k = pictureIn(ch, was.w, was.h).w * was.s / pictureIn(ch, to.w, to.h).w;
+        writePane(p, { x: was.x + (was.w - to.w) / 2, y: was.y + (was.h - to.h) / 2, s: k, o: was.o });
+        void p.offsetWidth;
+      }
+    }
+    p.style.transition = was && animate && !still() ? SLIDE : 'none';
+    writePane(p, to);
+  }
+  function focusOn(ch) {
+    if (ch === activeCh) return;
+    setActive(ch);
+    // The computer's pointer comes along: it scrolls whatever the pointer is over.
+    if (touchMode === 'pad') { const c = cursorOf(ch); sendAt(ch, c.x, c.y); }
+  }
+  // The screen peeking in at this point of the page, or null.
+  function peekAt(x, y) {
+    if (!extras.size || viewMode !== 'focus') return null;
+    const live = orderedChannels(), g = focusGeometry(live), i = live.indexOf(activeCh);
+    const at = g.portrait ? y : x;
+    if (i > 0 && at <= g.peek) return live[i - 1];
+    if (i < live.length - 1 && at >= g.L - g.peek) return live[i + 1];
+    return null;
+  }
+  // A finger on the peeking screen: a tap brings it in; a drag moves both screens with the finger.
+  let peek = null; // { id, ch, live, g, i, k, from, travel, at, t, v, p, moved }
+  function peekDown(e, ch) {
+    const live = orderedChannels(), g = focusGeometry(live);
+    const i = live.indexOf(activeCh), k = live.indexOf(ch);
+    const axis = g.portrait ? 'y' : 'x';
+    const at = g.portrait ? e.clientY : e.clientX;
+    peek = { id: e.pointerId, ch, live, g, i, k, from: at, at, t: performance.now(), v: 0, p: 0, moved: false,
+      travel: focusPlace(live, g, k, k)[axis] - focusPlace(live, g, i, k)[axis] };
+    const el = paneEls.get(ch);
+    if (el) el.style.opacity = '0.85'; // it answers the touch at once
+  }
+  function peekMove(e) {
+    const d = peek;
+    const at = d.g.portrait ? e.clientY : e.clientX;
+    if (!d.moved && Math.abs(at - d.from) <= SLOP) return;
+    if (!d.moved) { d.moved = true; d.from = at; }
+    const now = performance.now(), dt = Math.max(1, now - d.t);
+    d.v = d.v * 0.4 + ((at - d.at) / dt) * 0.6;
+    d.at = at; d.t = now;
+    d.p = Math.max(-0.03, Math.min(1, (at - d.from) / (d.travel || 1)));
+    d.live.forEach((ch, n) => {
+      const a = focusPlace(d.live, d.g, d.i, n), b = focusPlace(d.live, d.g, d.k, n), m = {};
+      for (const key of Object.keys(a)) m[key] = a[key] + (b[key] - a[key]) * d.p;
+      movePane(ch, m, false);
+    });
+  }
+  function peekEnd(go) {
+    const d = peek;
+    if (!d) return;
+    peek = null;
+    const el = paneEls.get(d.ch);
+    if (el) el.style.opacity = String((paneAt.get(d.ch) || { o: PEEK_DIM }).o);
+    if (go && paneEls.has(d.ch)) { focusOn(d.ch); TD.haptic(); }
+    layoutPanes();
+  }
+  function peekUp() {
+    const d = peek;
+    const flick = performance.now() - d.t < 80 ? d.v * Math.sign(d.travel) : 0; // px per ms toward the large place
+    peekEnd(!d.moved || (flick > -0.3 && (flick > 0.3 || d.p > 0.35)));
+  }
+
+  function layoutPanes(animate = true) {
+    if (peek) return; // the finger is moving them; peekEnd lays them out
+
     if (!extras.size) {
       const had = paneEls.size > 0;
       for (const ch of [...paneEls.keys()]) dropPane(ch);
@@ -341,6 +486,7 @@
         video.style.position = ''; video.style.left = ''; video.style.top = '';
         video.style.width = ''; video.style.height = ''; video.style.objectFit = '';
         video.style.display = ''; video.style.transform = ''; video.style.zIndex = '';
+        if (video.srcObject) video.play().catch(() => {}); // moved in the page: the browser paused it
         if (video.classList) video.classList.remove('td-on');
         zoom = 1; panX = panY = 0;
         views.clear();
@@ -349,13 +495,11 @@
       if (extraUi.bar) extraUi.bar.style.display = 'none';
       video.style.left = ''; video.style.top = ''; video.style.width = ''; video.style.height = ''; video.style.display = '';
       if (video.classList) video.classList.remove('td-on');
-      viewMode = 'both';
       activeCh = 0;
       viewGestures = !!pc && supportsViewGestures();
       return;
     }
     const live = orderedChannels();
-    if (viewMode !== 'both' && !live.includes(viewMode)) viewMode = 'both';
     if (!live.includes(activeCh)) activeCh = live[0] || 0;
     if (zoom !== 1 || panX || panY) {
       cancelInput();
@@ -365,40 +509,37 @@
     for (const ch of live) {
       const v = videoOf(ch);
       if (!v) continue;
+      const fresh = !paneEls.has(ch);
       const p = ensurePane(ch);
-      adopt(p, v);
+      if (fresh && ch === 0) paneAt.set(0, { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight, s: 1, o: 1 }); // it filled the page
+      if (v.parentNode !== p) {
+        adopt(p, v);
+        if (v.srcObject) v.play().catch(() => {}); // moved in the page: the browser paused it
+      }
       v.style.position = 'absolute';
-      v.style.left = '0'; v.style.top = '0';
-      v.style.width = '100%'; v.style.height = '100%';
       v.style.objectFit = 'contain';
       v.style.display = '';
     }
-    const shown = viewMode === 'both' ? live : [viewMode];
-    const W = Math.max(0, window.innerWidth), H = Math.max(0, window.innerHeight);
-    const gap = 2, n = shown.length;
-    const portrait = H >= W;
-    const eachW = portrait ? W : Math.max(0, (W - gap * (n - 1)) / n);
-    const eachH = portrait ? Math.max(0, (H - gap * (n - 1)) / n) : H;
     const boxes = new Map();
-    shown.forEach((ch, i) => {
-      const box = { x: portrait ? 0 : i * (eachW + gap), y: portrait ? i * (eachH + gap) : 0, w: eachW, h: eachH };
-      boxes.set(ch, box);
-      const p = paneEls.get(ch);
-      if (p && p.style) {
-        p.style.display = '';
-        p.style.left = box.x + 'px'; p.style.top = box.y + 'px';
-        p.style.width = box.w + 'px'; p.style.height = box.h + 'px';
-      }
-      placeLabel(ch, box, i + 1);
-    });
-    paneBoxes = boxes;
-    for (const [ch, p] of paneEls) {
-      if (!boxes.has(ch)) {
-        if (p && p.style) p.style.display = 'none';
-        hideLabel(ch);
-      }
+    const focus = viewMode === 'focus';
+    if (focus) {
+      const g = focusGeometry(live), i = live.indexOf(activeCh);
+      live.forEach((ch, k) => boxes.set(ch, focusPlace(live, g, i, k)));
+    } else {
+      const W = Math.max(0, window.innerWidth), H = Math.max(0, window.innerHeight);
+      const gap = 2, n = live.length;
+      const portrait = H >= W;
+      const w = portrait ? W : Math.max(0, (W - gap * (n - 1)) / n);
+      const h = portrait ? Math.max(0, (H - gap * (n - 1)) / n) : H;
+      live.forEach((ch, i) => boxes.set(ch, { x: portrait ? 0 : i * (w + gap), y: portrait ? i * (h + gap) : 0, w, h, s: 1, o: 1 }));
     }
-    for (const ch of shown) applyViewport(ch);
+    for (const ch of live) movePane(ch, boxes.get(ch), animate);
+    if (document.body.classList) document.body.classList.toggle('td-both', !focus);
+    paneBoxes = boxes;
+    live.forEach((ch, i) => {
+      applyViewport(ch);
+      if (focus) hideLabel(ch); else placeLabel(ch, fitRect(ch) || boxes.get(ch), i + 1);
+    });
     viewGestures = !!pc && supportsViewGestures();
     markActive();
     updateControls();
@@ -406,6 +547,7 @@
   }
   function hitChannel(x, y) {
     if (!extras.size) return 0;
+    if (viewMode === 'focus') return activeCh; // the peeking ones are peekAt's
     for (const [ch, b] of paneBoxes) {
       if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return ch;
     }
@@ -472,12 +614,14 @@
   function setActive(ch) {
     if (ch === activeCh) return;
     activeCh = ch;
-    markActive();
+    if (viewMode === 'focus') layoutPanes(); // the screens slide
+    else markActive();
     hidePointerCue();
   }
   function setViewMode(mode) {
+    if (mode === viewMode) return;
+    cancelInput();
     viewMode = mode;
-    if (mode !== 'both') activeCh = mode;
     layoutPanes();
   }
   // A message to or from an extra screen (ch 1…3): each has its own peer connection and <video>.
@@ -496,8 +640,8 @@
     }
     ex = { ch, state: null, info: null, pc: null, session: null, pending: null, stream: null, video: v };
     extras.set(ch, ex);
-    v.addEventListener('playing', () => applyViewport(ch));
-    v.addEventListener('resize', () => applyViewport(ch));
+    v.addEventListener('playing', () => layoutPanes());
+    v.addEventListener('resize', () => layoutPanes()); // its shape decides where its edge peeks in
     layoutPanes();
     return ex;
   }
@@ -512,8 +656,8 @@
     if (ex.video.parentNode) ex.video.parentNode.removeChild(ex.video);
     const lab = extraUi.labels.get(ch);
     if (lab) { if (lab.parentNode) lab.parentNode.removeChild(lab); extraUi.labels.delete(ch); }
+    if (peek) peek = null;
     if (activeCh === ch) activeCh = 0;
-    if (viewMode === ch) viewMode = 'both';
     layoutPanes();
   }
   function closeExtras() {
@@ -529,8 +673,8 @@
       if (lab) { if (lab.parentNode) lab.parentNode.removeChild(lab); extraUi.labels.delete(ch); }
     }
     views.clear();
+    peek = null;
     activeCh = 0;
-    viewMode = 'both';
     layoutPanes();
   }
   function extraRecv(ch, msg) {
@@ -555,7 +699,11 @@
         else ex.pc.addIceCandidate(msg.candidate).catch(() => {});
         break;
       }
-      case 'stream.stop': closeExtra(ch); break;
+      case 'stream.stop': { // a setting changed there: it starts again at once, in the same place (gone for good: screen.state off)
+        const ex = extras.get(ch);
+        if (ex && ex.pc && (msg.session == null || msg.session === ex.session)) { try { ex.pc.close(); } catch (_) {} ex.pc = null; }
+        break;
+      }
       default: break;
     }
   }
@@ -749,8 +897,7 @@
     if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
     ex.pending = [];
     ex.session = msg.session;
-    ex.stream = null;
-    try { ex.video.srcObject = null; } catch (_) {}
+    ex.stream = null; // the last picture stays until the new one
     const my = (ex.pc = new RTCPeerConnection(msg.ice || { iceServers: [] }));
     my.ontrack = (e) => {
       if (my !== ex.pc) return;
@@ -797,6 +944,7 @@
     const aspect = video.videoHeight ? video.videoWidth / video.videoHeight : 0;
     if (viewGestures && videoAspect && Math.abs(aspect - videoAspect) > 0.001) cancelInput();
     videoAspect = aspect;
+    if (extras.size) layoutPanes();
     applyViewport(); TD.playing(video.videoWidth, video.videoHeight);
     requireCurrentFrame();
   });
@@ -915,7 +1063,7 @@
     }
     one = null; two = null;
   }
-  function cancelViewTouch() { cancelFinger(); gesture = null; touches.clear(); }
+  function cancelViewTouch() { peekEnd(false); cancelFinger(); gesture = null; touches.clear(); }
   function fingerGeometry(ids) {
     const p = ids.map((id) => touches.get(id));
     if (p.some((v) => !v)) return null;
@@ -1057,6 +1205,9 @@
   function fingerDown(e) {
     cancelDetail();
     if (penNear || performance.now() - Math.max(penAway, penAt) < PALM_MS) return; // the hand holding the pen
+    if (peek) return; // one finger moves the screens; the others wait
+    const edge = touches.size || slots.size ? null : peekAt(e.clientX, e.clientY);
+    if (edge !== null) return peekDown(e, edge);
     const ch = hitChannel(e.clientX, e.clientY);
     // Several screens, touchpad: one pointer crosses from screen to screen by itself, so a finger
     // landing on a pane doesn't pick that pane; only the pointer's position decides.
@@ -1090,6 +1241,7 @@
   }
 
   function fingerMove(e) {
+    if (peek && e.pointerId === peek.id) return peekMove(e);
     if (slots.size) return tcMove(e);
     if (!touches.has(e.pointerId)) return;
     const t = touches.get(e.pointerId);
@@ -1143,6 +1295,7 @@
   }
 
   function fingerUp(e) {
+    if (peek && e.pointerId === peek.id) return peekUp();
     if (slots.has(e.pointerId)) return tcUp(e);
     if (viewGestures && gesture) updateGesture(true);
     touches.delete(e.pointerId);
@@ -1240,6 +1393,7 @@
     sendOn(one.ch, { t: 'in.md', x: c.x, y: c.y, b: B.RIGHT });
     sendOn(one.ch, { t: 'in.mu', x: c.x, y: c.y, b: B.RIGHT });
   }
+  const PUSH = 36; // px past the edge
   function padMove(e) {
     if (e.pointerId !== one.id) return;
     const ch = one.ch;
@@ -1269,8 +1423,10 @@
     // Several screens: past the edge of this screen the pointer carries on into the one next to it.
     if (extras.size && !one.dragging && (nx < 0 || nx > 1 || ny < 0 || ny > 1)) {
       const crossed = crossChannel(ch, nx, ny);
-      if (crossed) next = crossed;
-    }
+      // In the focus view that slides the screens, so it takes a push, not a touch of the edge.
+      one.push = (one.push || 0) + Math.hypot((nx - clamp01(nx)) * r.w, (ny - clamp01(ny)) * r.h);
+      if (crossed && (viewMode !== 'focus' || one.push > PUSH)) { next = crossed; one.push = 0; }
+    } else one.push = 0;
     if (next.ch !== ch) {
       cur.x = clamp01(nx); cur.y = clamp01(ny);
       one.ch = next.ch;
@@ -1529,6 +1685,7 @@
   const held = new Map(); // button -> the screen it went down on
   const keyHeld = new Set();
   let mouseLast = { x: 0.5, y: 0.5, ch: 0 };
+  let penSkip = false; // the pen that brought in the peeking screen: nothing of it goes to the computer until it lifts
   const onControls = (e) => !!(e && e.target && typeof e.target.closest === 'function' && e.target.closest('#td-screens'));
   function cancelInput() {
     cancelDetail();
@@ -1542,6 +1699,14 @@
   }
   window.addEventListener('pointerdown', (e) => {
     if (onControls(e)) return;
+    if (e.pointerType !== 'touch') { // a pen or a mouse on the peeking screen brings it in
+      const edge = peekAt(e.clientX, e.clientY);
+      if (edge !== null) {
+        e.preventDefault();
+        if (e.pointerType === 'pen' && penOn) { penLeave(); penSkip = true; }
+        return focusOn(edge);
+      }
+    }
     if (e.pointerType === 'pen' && penOn) return penDown(e);
     if (e.pointerType === 'touch') return fingerDown(e);
     e.preventDefault();
@@ -1557,16 +1722,17 @@
   // pointerrawupdate comes as soon as the system has the sample, not once a frame (Chromium; Safari
   // has none): the pen goes from there, a frame sooner.
   const RAW = 'onpointerrawupdate' in window;
-  if (RAW) window.addEventListener('pointerrawupdate', (e) => { if (!onControls(e) && e.pointerType === 'pen' && penOn) penMove(e); });
+  if (RAW) window.addEventListener('pointerrawupdate', (e) => { if (!onControls(e) && e.pointerType === 'pen' && penOn && !penSkip) penMove(e); });
   window.addEventListener('pointermove', (e) => {
     if (onControls(e)) return;
-    if (e.pointerType === 'pen' && penOn) return RAW ? undefined : penMove(e);
+    if (e.pointerType === 'pen' && penOn) return RAW || penSkip ? undefined : penMove(e);
     if (e.pointerType === 'touch') return fingerMove(e);
     const ch = hitChannel(e.clientX, e.clientY);
     const p = norm(e.clientX, e.clientY, held.size > 0, ch);
     if (p) { mouseLast = { x: p.x, y: p.y, ch }; sendAt(ch, p.x, p.y); }
   });
   window.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'pen' && penSkip) { penSkip = false; return; }
     if (onControls(e)) return;
     if (e.pointerType === 'pen' && penOn) return penUp(e);
     if (e.pointerType === 'touch') return fingerUp(e);
@@ -1578,8 +1744,10 @@
     if (p) sendOn(ch, { t: 'in.mu', x: p.x, y: p.y, b });
   });
   window.addEventListener('pointercancel', (e) => {
+    if (e.pointerType === 'pen') penSkip = false;
     if (e.pointerType === 'pen') { if (penOn) penLeave(); }
     else if (e.pointerType === 'touch') {
+      if (peek && e.pointerId === peek.id) return peekEnd(false);
       if (viewGestures && !real()) { cancelFinger(); touches.delete(e.pointerId); if (gesture) gesture.frozen = true; if (!touches.size) gesture = null; }
       else fingerUp(e);
     }

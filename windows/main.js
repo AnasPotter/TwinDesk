@@ -581,10 +581,11 @@ function start() {
   // Stream 0 is the screen share there always was (no ch); extra monitors ("all screens", shared/screen-ch.js)
   // answer on channels 1… of the same link.
   pcScreen = new PcScreen({ link: screenChannel(link, 0), helper, sender, vdd, settings, inputAllowed: () => kvm.mode === 'home', onChange: pushState, needDriver: () => goTab('pc-mac') });
+  const extraSender = (l, ch) => Object.assign(new Sender(l, 1000000 * ch), { codec: sender.codec }); // the same Encoder
   screenAll = new PcScreenAll({
     link,
     primary: pcScreen,
-    make: (l, ch) => new PcScreen({ link: l, helper, sender: new Sender(l, 1000000 * ch), vdd, settings, inputAllowed: () => kvm.mode === 'home', onChange: pushState, needDriver: () => goTab('pc-mac') }),
+    make: (l, ch) => new PcScreen({ link: l, helper, sender: extraSender(l, ch), vdd, settings, inputAllowed: () => kvm.mode === 'home', onChange: pushState, needDriver: () => goTab('pc-mac') }),
     displays: () => realScreenDisplays(vdd),
     onChange: pushState,
   });
@@ -627,6 +628,7 @@ function start() {
   // File Sharing › Share by QR code (shared/qrshare-host.js): for a device without TwinDesk on this network.
   require('../shared/qrshare-host.js').installQrShare({ win: () => mainWin, saveDir: () => receivedDir(settings, app.getPath('downloads')), addresses: () => ownAddresses().filter((a) => isIPv4(a)).slice(0, 4), name: () => device.name });
   const ipc = setupIpc({
+    screenAll, // the other monitors of a phone that shows them all (shared/pcscreen-all.js)
     padShare: () => padShare, // Controller sharing
     ownSound: () => ownSound, // This device's extra speakers (own-sound.js)
     showFileShelf, // File Shelf (shared/file-shelf.js)
@@ -1697,7 +1699,7 @@ function buildState() {
     localApi: localApi ? localApi.view() : null,
     firewall: fw,
     audio: { ...settings.audio, ...sound.view(), mic: mic ? mic.view() : null, own: ownSound ? ownSound.view() : null },
-    pcScreen: pcScreen.view(),
+    pcScreen: { ...pcScreen.view(), others: screenAll.view() },
     pcApps: pcApps.view(),
     macApps: settings.macApps,
     terminal: { ...settings.terminal, ...(terminal ? terminal.view() : { status: 'off', message: '', command: 'ssh twindesk' }), installedKey: undefined, installedKeys: undefined, server: sshd.view() },

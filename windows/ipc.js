@@ -12,7 +12,7 @@ const { apply } = require('./settings');
 //      checkFirewall(), fixFirewall(), setStartup(on)
 function setupIpc(ctx) {
   require('../shared/preset-input').registerRecorder(ipcMain, ctx.kvm);
-  const { link, discovery, screen, clip, kvm, sshd, fileDrop, smb, apps, sound, pcScreen, pcApps, peerApps, vdd, notifs, fileClip, wake, settings } = ctx;
+  const { link, discovery, screen, clip, kvm, sshd, fileDrop, smb, apps, sound, pcScreen, screenAll, pcApps, peerApps, vdd, notifs, fileClip, wake, settings } = ctx;
 
   const calls = {}; // by name, for the plugins that may change settings (shared/plugin-services.js)
   const handle = (name, fn) => { calls[name] = fn; ipcMain.handle(name, (_e, ...args) => fn(...args)); };
@@ -175,7 +175,7 @@ function setupIpc(ctx) {
   handle('checkUpdates', () => ctx.updates.check(true));
   handle('openUpdate', () => ctx.updates.open());
   handle('openLink', (key) => (key === 'logs' ? require('../shared/applog.js').open() : Object.hasOwn(LINKS, key) && shell.openExternal(LINKS[key]))); // About page: only its own links, and the log folder
-  handle('setMonitor', (partial) => change('monitor', partial, () => { screen.applyAudio(); pcScreen.apply(); })); // apply(): Playback › Steady takes a new session (pcscreen.js)
+  handle('setMonitor', (partial) => change('monitor', partial, () => { screen.applyAudio(); pcScreen.apply(); screenAll.apply(); })); // apply(): Playback › Steady takes a new session (pcscreen.js)
   handle('setClipboard', (partial) => change('clipboard', partial, () => clip.applySettings()));
   handle('copyHistory', (index) => clip.copyHistory(Number(index)));
   handle('openClip', (index) => { // Recent's Open / Email / Call (shared/clipact.js): from the app's own copy
@@ -382,7 +382,7 @@ function setupIpc(ctx) {
   handle('pinApp', (id) => typeof id === 'string' && !pcPeer() && apps.pin(id, true)); // Pin to Start
   handle('setPcScreen', (partial) => {
     const size = settings.pcScreen.extendSize;
-    change('pcScreen', partial, () => { pcScreen.applyInput(); if (!settings.pcScreen.input) pcApps.input.release(); if (settings.pcScreen.extendSize !== size) pcScreen.sizeExtend(); else pcScreen.apply(); });
+    change('pcScreen', partial, () => { pcScreen.applyInput(); screenAll.applyInput(); screenAll.apply(); if (!settings.pcScreen.input) pcApps.input.release(); if (settings.pcScreen.extendSize !== size) pcScreen.sizeExtend(); else pcScreen.apply(); });
   });
   handle('setMacApps', (partial) => change('macApps', partial, () => peerApps.apply()));
   handle('ownApps', () => (pcApps && pcApps.ownApps ? pcApps.ownApps() : [])); // Apps › Apps it can open (shared/ui-apps-share.js)
@@ -496,7 +496,7 @@ function setupIpc(ctx) {
   // pairsync.js applies a value the other computer changed, with the same side effects.
   const AFTER = {
     clipboard: () => clip.applySettings(),
-    monitor: () => { screen.applyAudio(); pcScreen.apply(); }, // pacing (pair.sync 'pace'); Steady: a new session
+    monitor: () => { screen.applyAudio(); pcScreen.apply(); screenAll.apply(); }, // pacing (pair.sync 'pace'); Steady: a new session
     notifs: () => notifs.applySettings(),
     audio: () => { // pair.sync: the sound, and a phone's microphone (its Audio page's switch)
       sound.apply();
@@ -506,7 +506,7 @@ function setupIpc(ctx) {
     },
     kvm: () => kvm.applyConfig(),
     pcApps: () => { pcApps.apply(); pcApps.input.release(); },
-    pcScreen: () => pcScreen.apply(), // Resolution (pair.sync 'res', with a phone): a new session at that size
+    pcScreen: () => { pcScreen.apply(); screenAll.apply(); }, // Resolution (pair.sync 'res', with a phone): a new session at that size
     rezume: () => (ctx.rezume ? ctx.rezume.apply() : ctx.loadReZume()),
     remote: () => (ctx.phoneRemote ? ctx.phoneRemote.setAllow(settings.remote.allow) : ctx.loadRemote()),
     terminal: () => { if (ctx.terminal) ctx.terminal.apply(); else ctx.loadTerminal(); sshd.apply(); },

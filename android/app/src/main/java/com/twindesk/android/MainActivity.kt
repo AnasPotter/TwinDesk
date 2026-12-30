@@ -1302,6 +1302,8 @@ private fun ScreenPage(core: Core, v: Int) {
         MacRow(tr("Show {name}’s screen", "name" to name), tr("Full screen. Top handle: display and keyboard."), first = true) {
             Primary(tr("Open")) { ctx.startActivity(Intent(ctx, ViewerActivity::class.java)) }
         }
+        // A Windows PC sends each of its monitors (screen.policy all); the others mirror one.
+        if (host.os == "win") SwitchRow(tr("All screens"), tr("Every screen of {name}, the next one at the edge. Off: one screen, less data.", "name" to name), s.allScreens) { s.setOpt("screen.all", it) }
         if (s.remote) {
             MacRow(tr("Mode"), tr("Second display for {name}", "name" to name)) {
                 // A phone: Mirror and Extend across the row's width, under the label.
