@@ -14,8 +14,7 @@
 // On every direct link (computer↔computer, computer↔phone), both ways:
 //   drop.hi   {ids: [..newest HI_IDS], gone: [ids], since?}   a link came up: what I have, which of those
 //                                                 were deleted (since: my oldest listed item's time when
-//                                                 the list is full: older ones aren't asked; to a phone
-//                                                 also when the room is full by size)
+//                                                 the list is full: older ones aren't asked)
 //   drop.msgs {items: [item]}                      what you lacked, newest MAX_ANSWER, a few MB at a time
 //   drop.msg  {item}                               a new message
 //   drop.del  {id, from, at, to}                   deleted for everyone by its sender (a tombstone)
@@ -181,15 +180,10 @@ class DropRoom extends EventEmitter {
     if (x && x.file && x.file.path) fs.rm(path.join(this.root, 'files', x.id), { recursive: true, force: true }, () => {});
   }
 
-  _bytes() {
-    let bytes = 0;
-    for (const x of this.items) if (x.file && x.file.path) bytes += x.file.size || 0;
-    return bytes;
-  }
-
   // The oldest go past KEEP items or KEEP_BYTES of files.
   _trim() {
-    let bytes = this._bytes();
+    let bytes = 0;
+    for (const x of this.items) if (x.file && x.file.path) bytes += x.file.size || 0;
     while (this.items.length > this.keep || (bytes > this.keepBytes && this.items.length)) {
       const x = this.items.shift();
       this.byId.delete(x.id);
@@ -236,9 +230,6 @@ class DropRoom extends EventEmitter {
     const list = this.items.filter((x) => this._canSee(id, x)).slice(-HI_IDS);
     const hi = { t: T.HI, ids: list.map((x) => x.id), gone: list.filter((x) => x.gone).map((x) => x.id) };
     if (list.length === HI_IDS) hi.since = list[0].at;
-    // Full by size (no room for one more file): a phone may still hold what went from here, and would
-    // send it all again only for it to go again.
-    else if (this.isLeaf(id) && this.items.length && this._bytes() > this.keepBytes - MAX_FILE) hi.since = this.items[0].at;
     this.send(id, hi);
     if (this.isLeaf(id)) this._who(id);
   }
@@ -302,25 +293,33 @@ class DropRoom extends EventEmitter {
     const send = new Set(lack);
     // Its own items aren't sent back: it doesn't take them (see _take).
     const room = this.items.filter((x) => have.has(x.id) ? this._canSee(id, x) : send.has(x) && (x.gone || x.from !== id));
-    const oldest = room.findIndex((x) => have.has(x.id));
+    const weigh = (x) => (x.file ? x.file.size || 0 : x.had || 0);
+    const holds = (x) => have.has(x.id) && !send.has(x) && !buried.has(x.id);
+    // More than it can hold: it deleted some of those files for itself, and has room we can't tell.
+    const unsure = room.reduce((a, x) => a + (holds(x) ? weigh(x) : 0), 0) > this.leafBytes;
+    // Its oldest; when unsure its oldest file, as a text may have come to it late, after older files went.
+    const oldest = room.findIndex((x) => have.has(x.id) && (!unsure || weigh(x)));
     const out = [];
     const dels = [];
     let held = 0; // bytes of what it has
     let fresh = 0; // and of what it lacks
     let full = false;
+    let packed = false; // full, if it still has every file it knows
     for (let i = room.length - 1; i >= 0; i -= 1) {
       const x = room[i];
-      const size = x.file ? x.file.size || 0 : x.had || 0;
+      const size = weigh(x);
       if (have.has(x.id)) {
         if (send.has(x)) dels.push(x);
-        else if (!buried.has(x.id)) held += size;
+        else if (holds(x)) held += size;
         continue;
       }
       fresh += size;
       // It may have deleted files for itself, so what it has can weigh less than here: an item newer than
       // its oldest (never trimmed there, so missed) is held back only when the missed ones alone fill it.
-      full = full || room.length - i > this.leafKeep || (i > oldest ? fresh : fresh + held) > this.leafBytes;
-      if (!full) out.push(x);
+      full = full || room.length - i > this.leafKeep || fresh > this.leafBytes;
+      packed = packed || (i < oldest && fresh + held > this.leafBytes);
+      // A text weighs nothing, so the phone keeps it either way: it goes when we can't tell.
+      if (!full && (!packed || (unsure && !size))) out.push(x);
     }
     const first = dels.slice(0, MAX_ANSWER);
     return [...first, ...out.slice(0, MAX_ANSWER - first.length).reverse()];

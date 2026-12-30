@@ -183,6 +183,24 @@ assert.ok(r.got.items.some((x) => x.gone), 'told');
   w.close();
 }
 
+// Files deleted on the phone, then more: by what it knows it is over full, though it has room. A text older
+// than all of it (from a device that was away) arrives, once. Really full, it is sent nothing.
+for (const cleared of [0, 3, 20]) {
+  const w = pair();
+  w.file('pc', 50);
+  const first = w.pc.items[0].at;
+  for (let i = 0; i < 20; i += 1) w.file('pc', 50);
+  for (const x of w.phone.items.slice(20 - cleared)) w.phone.del(x.id, false);
+  for (let i = 0; i < 10; i += 1) w.file('pc', 50);
+  w.up = false;
+  w.pc.heard(T.MSG, { item: { id: 'late-item-0002', from: 'other', at: first - 1, to: '*', text: 'late' } }, 'other');
+  const r1 = w.again();
+  assert.strictEqual(r1.bytes, 0);
+  if (cleared) assert.ok(w.phone.byId.has('late-item-0002'), 'the late text');
+  nothing(w, 'a late text, cleared: ' + cleared);
+  w.close();
+}
+
 // The link cut in the middle of the catch-up: the reconnect sends only what hadn't arrived.
 {
   const w = pair();
@@ -203,19 +221,34 @@ assert.ok(r.got.items.some((x) => x.gone), 'told');
   w.close();
 }
 
-// The other way: a computer full by size (of files between others) doesn't have the phone send what it
-// threw away itself, but still gets what the phone wrote while away.
+// The other way: a computer full by size (of files between others) gets what the phone wrote and deleted
+// while away, also when that is older than all it has left (written before the files, or a slow clock).
 {
   const MB = 1024 * 1024;
   const w = pair({ pcBytes: 24 * MB, cap: 12 * MB });
   for (let i = 0; i < 3; i += 1) w.file('phone', 3 * MB);
   for (let i = 0; i < 6; i += 1) w.file('pc', 4 * MB, { to: 'other' });
   assert.ok(!w.pc.items.some((x) => x.from === 'phone'), 'gone from the computer');
-  nothing(w, 'a full computer');
+  assert.strictEqual(w.again().bytes, 0, 'a full computer sends nothing again');
   w.up = false;
   const id = w.text('phone', 'written away');
-  assert.strictEqual(w.again().back, 1);
+  w.again();
   assert.ok(w.pc.byId.has(id));
+  w.close();
+}
+{
+  const MB = 1024 * 1024;
+  const w = pair({ pcBytes: 24 * MB, cap: 12 * MB });
+  w.up = false;
+  const id = w.text('phone', 'before the files');
+  const gone = w.text('phone', 'deleted before it arrived');
+  w.phone.del(gone, true);
+  for (let i = 0; i < 6; i += 1) w.file('pc', 4 * MB, { to: 'other' });
+  assert.ok(w.phone.byId.get(id).at < w.pc.items[0].at);
+  w.again();
+  assert.ok(w.pc.byId.has(id), 'older than all the computer has');
+  assert.ok(w.pc.byId.get(gone).gone, 'its deletion too');
+  nothing(w, 'older, once it is there');
   w.close();
 }
 
