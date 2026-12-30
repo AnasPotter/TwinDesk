@@ -16,6 +16,7 @@ const { EventEmitter } = require('events');
 const P = require('../../shared/protocol.js');
 const OnePort = require('../../shared/oneport.js');
 const { PairLimit, versionMessage } = require('../../shared/pairlimit.js');
+const { DialRace } = require('../../shared/dialrace.js'); // its addresses dialled together
 const Tailnet = require('../../shared/tailnet.js'); // away from its network: its Tailscale address (#161)
 const Quiet = require('../../shared/quiet.js'); // idle sessions stop pinging every second (#143)
 const { linkLane, peerIp } = require('../../shared/inputlane.js');
@@ -122,7 +123,7 @@ class Link extends EventEmitter {
   // ---- public API ----
 
   start() {
-    if (this.pairing) this._connect('session', this._pickDialTarget());
+    if (this.pairing) this._connect('session', ...this._dialTargets());
   }
 
   onState(fn) {
@@ -195,7 +196,7 @@ class Link extends EventEmitter {
     this.attempt = 0;
     this.badAt.clear();
     this.upgradeCooldown.clear();
-    this._connect('session', this._pickDialTarget());
+    this._connect('session', ...this._dialTargets());
   }
 
   forget() {
@@ -243,7 +244,7 @@ class Link extends EventEmitter {
     if (this.destroyed || !this.pairing || this.pairState || this.ws || this.stopped || this.status.state === 'identity_changed') return;
     this.attempt = 0;
     clearTimeout(this.timers.reconnect);
-    this.timers.reconnect = setTimeout(() => !this.ws && !this.pairState && this._connect('session', this._pickDialTarget()), 300);
+    this.timers.reconnect = setTimeout(() => !this.ws && !this.pairState && this._connect('session', ...this._dialTargets()), 300);
   }
 
   // Non-destructively upgrade an authenticated session to a strictly higher-priority address
@@ -370,6 +371,26 @@ class Link extends EventEmitter {
     }
     if (best) return { address: best.address, port: best.port, fromSeen: best.fromSeen && best.key !== storedKey };
     return { address: p.address, port: p.port, fromSeen: false };
+  }
+
+  // Every address to dial, _pickDialTarget's first and the rest by rank, then Tailscale: together (_race).
+  _dialTargets(now = Date.now()) {
+    const p = this.pairing;
+    if (!p) return [];
+    const usable = (key) => !this.badAt.has(key) && !this._isCooledDown(key, now);
+    const storedKey = `${p.address}:${p.port}`;
+    const cands = this._collectCandidates().filter((c) => usable(c.key))
+      .sort((a, b) => b.rank - a.rank || (b.key === storedKey) - (a.key === storedKey));
+    const list = [this._pickDialTarget(undefined, now)];
+    const add = (address, port, fromSeen) => {
+      if (!list.some((t) => t.address === address && t.port === port)) list.push({ address, port, fromSeen });
+    };
+    for (const c of cands) add(c.address, c.port, c.fromSeen && c.key !== storedKey);
+    if (!cands.some((c) => c.live)) {
+      const tail = Tailnet.pick({ address: p.address, seen: null, tail: p.tail, attempt: 1 }); // 1: an odd attempt, the ones it's for
+      if (usable(`${tail}:${p.port}`)) add(tail, p.port, false);
+    }
+    return list;
   }
 
   _isCandidateFresh(cand, seenArg, ifaces) {
@@ -512,7 +533,8 @@ class Link extends EventEmitter {
 
   // ---- connection ----
 
-  _connect(mode, dialTarget = null) {
+  // targets: a session's addresses to dial, best first (_dialTargets); none: the stored one.
+  _connect(mode, ...targets) {
     if (this.destroyed) return;
     clearTimeout(this.timers.reconnect);
     // Check tie-break / inbound block BEFORE closing any existing socket or mutating state.
@@ -520,24 +542,63 @@ class Link extends EventEmitter {
     this._closeSocket();
     this.mode = mode;
     this.nw = this.nm = null;
-    let target = mode === 'pair' ? this.pairState : this.pairing;
-    if (mode === 'session' && dialTarget && dialTarget.address) {
-      target = { ...target, address: dialTarget.address, port: dialTarget.port || target.port };
-    }
-    const fromSeen = mode === 'session' && !!(dialTarget && dialTarget.fromSeen);
-    const ws = new WebSocket(wsUrl(target.address, target.port), {
+    if (targets.length > 1) return this._race(targets);
+    const ws = this._socket(mode === 'pair' ? this.pairState : targets[0] || this.pairing);
+    this.ws = ws;
+    ws.on('open', () => ws === this.ws && this._onOpen(ws.fp));
+    ws.on('close', () => ws === this.ws && this._onClose());
+  }
+
+  _socket({ address, port, fromSeen }) {
+    const ws = new WebSocket(wsUrl(address, port), {
       rejectUnauthorized: false, // self-signed; the fingerprint is pinned instead
       maxPayload: P.MAX_PAYLOAD,
       handshakeTimeout: 5000,
     });
-    Object.assign(ws, { address: target.address, port: target.port, fromSeen }); // fromSeen: discovery's address, saved once a session is up there
-    this.ws = ws;
-    let seenFp = '';
-    ws.on('upgrade', (res) => { seenFp = P.normFingerprint(res.socket.getPeerCertificate().fingerprint256); });
-    ws.on('open', () => ws === this.ws && this._onOpen(seenFp));
+    Object.assign(ws, { address, port, fromSeen: !!fromSeen, fp: '' }); // fromSeen: discovery's address, saved once a session is up there
+    ws.on('upgrade', (res) => { ws.fp = P.normFingerprint(res.socket.getPeerCertificate().fingerprint256); });
     ws.on('message', (data, isBinary) => ws === this.ws && !isBinary && this._onMessage(String(data)));
     ws.on('error', (err) => { if (ws === this.ws) this.lastError = err.code || err.message; });
-    ws.on('close', () => ws === this.ws && this._onClose());
+    return ws;
+  }
+
+  // A session's addresses together (shared/dialrace.js). Another device at one of them only puts that
+  // one out: what to make of it (_onOpen) waits until none of the others is the host.
+  _race(targets) {
+    let changed = false;
+    let wrongAt = '';
+    this.ws = new DialRace(targets, {
+      dial: (t) => this._socket(t),
+      pinned: (ws) => !!ws.fp && ws.fp === this.pairing.fp,
+      gone: ({ address, port }, error, wrong) => {
+        const stored = address === this.pairing.address && port === this.pairing.port;
+        if (!stored) this._markCooldown(`${address}:${port}`); // as _onClose does for one dialled alone
+        if (!wrong) this.lastError = error;
+        else if (stored) changed = true;
+        else {
+          this._markBad(`${address}:${port}`);
+          wrongAt = address;
+        }
+      },
+      won: (ws, t) => {
+        if (t !== targets[0]) console.log(`[link] ${targets[0].address} not reached, on ${t.address}`);
+        this.ws = ws;
+        ws.on('close', () => ws === this.ws && this._onClose());
+        this._onOpen(ws.fp);
+      },
+      lost: () => {
+        if (changed) return this._identityChanged();
+        if (wrongAt) this.lastError = 'Another device answered at ' + wrongAt;
+        this.ws = null; // each address has its own back-off already
+        this._onClose();
+      },
+    });
+    this.ws.start();
+  }
+
+  _identityChanged() {
+    this._closeSocket();
+    this._setStatus('identity_changed', `${this.pairing.macName} looks different now. Forget it and pair again.`);
   }
 
   _onOpen(seenFp) {
@@ -565,7 +626,7 @@ class Link extends EventEmitter {
         this.lastError = 'Another device answered at ' + ws.address;
         return this._scheduleReconnect();
       }
-      return this._setStatus('identity_changed', `${this.pairing.macName} looks different now. Forget it and pair again.`);
+      return this._identityChanged();
     }
     this._hello();
   }
@@ -773,7 +834,7 @@ class Link extends EventEmitter {
     this._setStatus('reconnecting', this.lastError || '');
     this.timers.reconnect = setTimeout(() => {
       if (!this.pairing || this.pairState || this.destroyed) return;
-      this._connect('session', this._pickDialTarget());
+      this._connect('session', ...this._dialTargets());
     }, delay);
   }
 

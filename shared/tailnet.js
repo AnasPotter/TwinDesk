@@ -1,8 +1,8 @@
 // TwinDesk — Copyright (C) 2026 inukaasith. GPL-3.0, see LICENSE.
 // Tailscale (#161): reaching a paired computer away from its network, e.g. a phone on mobile data.
 // Each computer tells the device that dials it its own Tailscale addresses (welcome.tail); the device
-// keeps them with the computer and, when local discovery doesn't see that computer, every other
-// attempt dials one of them instead of the last address. Only when this device is on Tailscale
+// keeps them with the computer and, when local discovery doesn't see that computer, dials one of them
+// too, a moment after the last address (computers: dialrace.js, all at once; pick's odd attempts). Only when this device is on Tailscale
 // itself (it has an address in 100.64.0.0/10 or fd7a:115c:a1e0::/48), and only with
 // settings.net.tailscale on (on by default: without Tailscale nothing here ever runs a dial).
 // Nothing else changes: same port, same pinned certificate and token as on the local network.

@@ -11,6 +11,9 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **Computers find each other faster** when an address they had is gone (another network, a cable pulled out, away from home with Tailscale):
+  all the known ones are tried together, so a dead one costs about 0.3 seconds, not 5.
+
 ## Released
 
 ## 3.6.5

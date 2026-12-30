@@ -44,7 +44,7 @@ class LinkManager extends EventEmitter {
     this.started = false;
     this.closed = false;
     this.server = null;
-    this.alts = new Map(); // id -> {addrs, port, i}: the other addresses of an introduced host, tried until it answers
+    this.alts = new Map(); // id -> {addrs, port}: the other addresses of an introduced host, tried until it answers
     this.entries = this._load();
     for (const entry of this.entries) this.links.set(entry.macId, this._newLink(entry));
   }
@@ -133,7 +133,7 @@ class LinkManager extends EventEmitter {
       }
       Object.assign(old.pairing, p);
       old.store.save(old.pairing);
-      this.alts.set(p.macId, { addrs, port: p.port, i: 0 });
+      this.alts.set(p.macId, { addrs, port: p.port });
       if (this.started) old.poke();
       return 'updated';
     }
@@ -144,21 +144,19 @@ class LinkManager extends EventEmitter {
     this._write();
     const link = this._newLink(entry);
     this.links.set(p.macId, link);
-    if (addrs.length > 1) this.alts.set(p.macId, { addrs, port: p.port, i: 0 });
-    link.on('welcome', () => this.alts.delete(p.macId));
+    if (addrs.length > 1) this.alts.set(p.macId, { addrs, port: p.port });
     this.emit('add', link);
     if (this.started) link.start();
     return 'added';
   }
 
-  // Discovery first; else the other addresses of an introduced host, one per attempt.
+  // Discovery first; else every address of an introduced host, in the order it gave them (link.js dials them together).
   _resolve(id) {
     const seen = this.resolveAddress ? this.resolveAddress(id) : null;
     if (seen) return seen;
     const a = this.alts.get(id);
     if (!a) return null;
-    a.i = (a.i + 1) % a.addrs.length;
-    return { address: a.addrs[a.i], port: a.port };
+    return { address: a.addrs[0], port: a.port, addrs: a.addrs };
   }
 
   // Dial every host. Links that must wait (tie-break, inbound link present) wait by themselves.
@@ -257,7 +255,10 @@ class LinkManager extends EventEmitter {
       },
     });
     link.bleInput = this.bleInput;
-    link.on('welcome', (msg) => this.emit('welcome', link, msg));
+    link.on('welcome', (msg) => {
+      this.alts.delete(this._idOf(link)); // the address that answered is saved
+      this.emit('welcome', link, msg);
+    });
     link.on('closed', (msg) => this.emit('closed', link, msg));
     link.onState(() => this.emit('change', link));
     return link;

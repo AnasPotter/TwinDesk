@@ -13,6 +13,7 @@ const OnePort = require('../shared/oneport.js');
 const Tailnet = require('../shared/tailnet.js');
 const Quiet = require('../shared/quiet.js'); // idle sessions stop pinging every second (#143)
 const { PairLimit, versionMessage } = require('../shared/pairlimit.js');
+const { DialRace } = require('../shared/dialrace.js'); // its addresses dialled together
 const store = require('./store');
 
 const T = P.T;
@@ -41,7 +42,7 @@ class Link extends EventEmitter {
     // beacon with its id (and its fingerprint, which beacons show). The host's address becomes it once a
     // session is up there; a different certificate there only makes it an address not to try again.
     this.badAt = new Set(); // 'address:port' where something else answered, till the next session
-    this.dialSeen = null; // discovery's entry this attempt dials
+    this.dialSeen = null; // where discovery saw the host, when that's the address that answered
     this.ctx = null; // peer context while authed
     this.attempt = 0;
     // Disconnect here, or the host let us go / another device took over: no reconnecting by itself
@@ -147,29 +148,87 @@ class Link extends EventEmitter {
     store.write('hosts.json', this.hosts);
   }
 
-  // at: another address for this attempt (its Tailscale one, shared/tailnet.js); the host's stays.
-  // seen: where discovery sees it, dialed this attempt and saved once a session is up there.
-  _connect(mode, host, at = '', seen = null) {
+  // targets: a session's addresses to dial, best first (_targets).
+  _connect(mode, host, targets = []) {
     this._closeSocket();
     clearTimeout(this.timers.reconnect);
     this.mode = mode;
     this.host = host || null;
     this.nw = this.nm = null;
-    this.dialSeen = mode === 'session' ? seen : null;
-    const target = mode === 'pair' ? this.pairState
-      : seen ? { ...host, address: seen.address, port: seen.port } : { ...host, address: at || host.address };
-    const ws = new WebSocket(`wss://${target.address.includes(':') ? `[${target.address}]` : target.address}:${target.port}`, {
+    this.dialSeen = null;
+    if (targets.length > 1) return this._race(targets);
+    const target = mode === 'pair' ? this.pairState : targets[0] || host;
+    const ws = this._socket(target);
+    this.ws = ws;
+    ws.on('open', () => ws === this.ws && this._opened(ws, target));
+    ws.on('close', () => ws === this.ws && this._onClose());
+  }
+
+  // Where the host may be, in the order to try: where discovery sees it (saved once a session is up
+  // there), its last address and, not seen here, its Tailscale one when both are on it (#161).
+  _targets(host) {
+    const seen = this._seen(host);
+    const list = [];
+    const add = (address, port, fromSeen) => {
+      if (address && !this.badAt.has(address + ':' + port) && !list.some((t) => t.address === address && t.port === port)) list.push({ address, port, fromSeen });
+    };
+    if (seen) add(seen.address, seen.port, seen.address !== host.address || seen.port !== host.port);
+    add(host.address, host.port, false);
+    add(Tailnet.pick({ address: host.address, seen, tail: host.tail, attempt: 1 }), host.port, false); // 1: an odd attempt, the ones it's for
+    return list;
+  }
+
+  _socket({ address, port }) {
+    const ws = new WebSocket(`wss://${address.includes(':') ? `[${address}]` : address}:${port}`, {
       rejectUnauthorized: false, // self-signed; the fingerprint is pinned instead
       maxPayload: P.MAX_PAYLOAD,
       handshakeTimeout: 5000,
     });
-    this.ws = ws;
-    let seenFp = '';
-    ws.on('upgrade', (res) => { seenFp = P.normFingerprint(res.socket.getPeerCertificate().fingerprint256); });
-    ws.on('open', () => ws === this.ws && this._onOpen(seenFp, target.address));
+    ws.on('upgrade', (res) => { ws.fp = P.normFingerprint(res.socket.getPeerCertificate().fingerprint256); });
     ws.on('message', (data, isBinary) => ws === this.ws && !isBinary && this._onMessage(String(data)));
     ws.on('error', (err) => { if (ws === this.ws) this.lastError = err.code || err.message; });
-    ws.on('close', () => ws === this.ws && this._onClose());
+    return ws;
+  }
+
+  // A session's addresses together (shared/dialrace.js). Another device at one of them only puts that
+  // one out: what to make of it (_onOpen) waits until none of the others is the host.
+  _race(targets) {
+    let changed = false;
+    let wrongAt = '';
+    this.ws = new DialRace(targets, {
+      dial: (t) => this._socket(t),
+      pinned: (ws) => !!ws.fp && ws.fp === this.host.fp,
+      gone: ({ address, port }, error, wrong) => {
+        if (!wrong) this.lastError = error;
+        else if (address === this.host.address && port === this.host.port) changed = true;
+        else {
+          this.badAt.add(address + ':' + port);
+          wrongAt = address;
+        }
+      },
+      won: (ws, t) => {
+        if (t !== targets[0]) console.log(`[link] ${targets[0].address} not reached, on ${t.address}`);
+        this.ws = ws;
+        ws.on('close', () => ws === this.ws && this._onClose());
+        this._opened(ws, t);
+      },
+      lost: () => {
+        if (changed) return this._identityChanged();
+        if (wrongAt) this.lastError = 'Another device answered at ' + wrongAt;
+        this._onClose();
+      },
+    });
+    this.ws.start();
+  }
+
+  _opened(ws, target) {
+    this.dialSeen = this.mode === 'session' && target.fromSeen ? target : null;
+    this._onOpen(ws.fp || '', target.address);
+  }
+
+  _identityChanged() {
+    this._closeSocket();
+    this._setStatus('identity_changed', `${this.host.name} looks different now. Forget it and pair again.`);
   }
 
   _onOpen(seenFp, address) {
@@ -192,7 +251,7 @@ class Link extends EventEmitter {
         this.lastError = 'Another device answered at ' + address;
         return this._scheduleReconnect();
       }
-      return this._setStatus('identity_changed', `${this.host.name} looks different now. Forget it and pair again.`);
+      return this._identityChanged();
     }
     this._hello();
   }
@@ -407,11 +466,8 @@ class Link extends EventEmitter {
       if (this.pairState || this.ws) return;
       if (!this.canConnect()) return this._setStatus('standby', '');
       const seen = preferred || this.hosts.find((h) => this._seen(h)) || this.hosts[0];
-      const at = this._seen(seen);
-      const moved = at && (at.address !== seen.address || at.port !== seen.port) ? at : null;
       this._setStatus('connecting', this.lastError || '');
-      // Not seen here: every other attempt through Tailscale, when both are on it (#161).
-      this._connect('session', seen, Tailnet.pick({ address: seen.address, seen: at, tail: seen.tail, attempt: this.attempt }), moved);
+      this._connect('session', seen, this._targets(seen));
     }, d);
   }
 
