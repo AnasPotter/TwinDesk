@@ -217,9 +217,10 @@ UI.tab({
         });
       }
       if (renaming !== it.name) { r.label.textContent = it.name; delete r.label.dataset.peer; } // a name as it is, braces too
-      // What's in a row out of sight isn't there for a screen reader either (content-visibility): the row says its name.
-      r.setAttribute('role', 'group');
-      r.setAttribute('aria-label', it.name);
+      if (items.length > MANY) { // what's in a row out of sight isn't there for a screen reader: the row says its name
+        r.setAttribute('role', 'group');
+        r.setAttribute('aria-label', it.name);
+      }
       r.classList.add('hub-fs-row');
       r.classList.toggle('chosen', check.checked);
       rows.push({ name: it.name, el: r, check, on: check.checked });
@@ -231,6 +232,9 @@ UI.tab({
       return r;
     }
 
+    // Above this many rows only those in sight are laid out (phonehub.css .hub-fs-many). Not below: a screen reader
+    // finds just a name in the others, and up to here a tick is quick without it.
+    const MANY = 1000;
     let rows = []; // the rows on screen: {name, el, check, on}
     // What's chosen changed, not the files: only the rows it changed, in place. Making thousands of rows
     // again took seconds for each tick, and the keyboard lost its place.
@@ -247,7 +251,7 @@ UI.tab({
     // A row out of sight is only as high as phonehub.css says until it's seen, and the real height differs a little by
     // font and display. The same files again: as high as they were, or thousands of rows add up and the list jumps.
     function heights() {
-      if (!rows.length) return () => {};
+      if (!rows.length || items.length <= MANY) return () => {};
       const css = getComputedStyle(rows[0].el);
       const pad = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
       const was = new Map(rows.map((r) => [r.name, r.el.getBoundingClientRect().height - pad]));
@@ -273,6 +277,7 @@ UI.tab({
       rows = [];
       const made = items.map(row);
       keep();
+      list.classList.toggle('hub-fs-many', items.length > MANY);
       list.replaceChildren(...made);
       if (!items.length) list.append(el('div', { class: 'hub-empty', text: asking === cwd ? tr('Loading…') : tr('This folder is empty') }));
       paintSel();

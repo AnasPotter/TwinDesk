@@ -59,7 +59,7 @@ Object.assign(context.UI, {
 vm.runInContext(src('ui-pfiles.js'), context);
 
 // ---- the rows ----
-const N = 1000;
+const N = 1100; // over ui-pfiles.js MANY
 const body = el('div');
 tab.build(body, el('div'));
 const all = (n, c) => n.children.flatMap((k) => (k instanceof Node ? [...(k.classes.has(c) ? [k] : []), ...all(k, c)] : []));
@@ -116,7 +116,14 @@ inPlace('a tick after a refresh', 3, () => tick(9));
 del.onclick(); del.onclick();
 assert.deepStrictEqual([...asked[asked.length - 1].paths], ['IMG_0008.jpg', 'IMG_0010.jpg']);
 assert.strictEqual(rows()[7].attrs['aria-label'], 'IMG_0007.jpg', 'a row out of sight has a name');
-assert.match(src('phonehub.css'), /\.hub-fs-row \{[^}]*content-visibility: auto; contain-intrinsic-size: auto 38px/);
+assert.match(src('phonehub.css'), /\.hub-fs-many > \.hub-fs-row \{[^}]*content-visibility: auto; contain-intrinsic-size: auto 38px/);
+assert.strictEqual(src('phonehub.css').split('content-visibility').length, 2, 'only there');
+assert.strictEqual(all(body, 'hub-fs-many').length, 1);
+// Not in an ordinary folder: a screen reader finds all of every row, and a tick is still in place.
+answer(files.slice(0, 1000));
+assert.strictEqual(all(body, 'hub-fs-many').length, 0);
+assert.ok(rows().every((r) => !r.attrs.role && !r.style.containIntrinsicHeight));
+inPlace('a tick in 1,000', 3, () => tick(5));
 
 // ---- UI.clock ----
 const tz = process.env.TZ;

@@ -231,7 +231,8 @@ video.hub-big { min-width: 0; min-height: 0; background: #000; }
 .hub-crumb:disabled { color: var(--text); font-weight: 600; }
 .hub-crumb-sep { color: var(--faint); }
 .hub-fs-sel { padding: 6px 10px; border-radius: 8px; background: var(--accent-soft); }
-.hub-fs-row { gap: 10px; content-visibility: auto; contain-intrinsic-size: auto 38px; } /* thousands of rows: only those in sight are laid out; 38px is a row without its padding */
+.hub-fs-row { gap: 10px; }
+.hub-fs-many > .hub-fs-row { content-visibility: auto; contain-intrinsic-size: auto 38px; } /* thousands of rows (ui-pfiles.js MANY): only those in sight are laid out; 38px is a row without its padding */
 .hub-fs-row.chosen { background: var(--accent-soft); }
 .hub-fs-check { flex: none; margin: 0; }
 .hub-fs-ico { width: 20px; height: 20px; flex: none; fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linejoin: round; }
