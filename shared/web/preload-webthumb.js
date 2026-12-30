@@ -8,7 +8,8 @@ const { ipcRenderer } = require('electron');
 async function small(bytes, side) {
   const pic = await createImageBitmap(new Blob([bytes]));
   // A long screenshot or a panorama keeps enough of its short side: the lists cut it to a box (web/app.css .photo, .ext).
-  const k = Math.min(1, 4096 / Math.max(pic.width, pic.height), Math.max(side / Math.max(pic.width, pic.height), 320 / pic.width, 108 / pic.height));
+  const k = Math.min(1, Math.max(side / Math.max(pic.width, pic.height), 320 / pic.width, 108 / pic.height));
+  if (Math.max(pic.width, pic.height) * k > 4096) return null; // so long and thin that a small one is none
   const c = new OffscreenCanvas(Math.max(1, Math.round(pic.width * k)), Math.max(1, Math.round(pic.height * k)));
   const g = c.getContext('2d', { willReadFrequently: true });
   g.imageSmoothingQuality = 'high';

@@ -71,9 +71,9 @@ const { MdnsHost, ipv4s } = require('./mdnshost.js');
 const { WebPush } = require('./webpush.js');
 const { AppsBus } = require('./appsbus.js');
 const { PluginNet } = require('./pluginnet.js');
-const { WebThumbs } = require('./webthumb.js');
 const { capName } = require('../received.js');
 const { ifaceFor, kindOf, isUsbLink, refreshPorts } = require('../lantype.js');
+const { WebThumbs } = require('./webthumb.js');
 
 // ws: beside shared/ in a build (app/node_modules); in a checkout, the platform app's own.
 let WS;
