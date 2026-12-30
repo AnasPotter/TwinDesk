@@ -4,13 +4,15 @@
 // createThumbnailFromPath on Windows too, decodes on the main thread, and a photo there holds up the shared mouse
 // for 0.1 to 0.6 s.
 //
-// new WebThumbs({make?(bytes) → Promise<Buffer|null>} (tests)); get(file, st) → Promise<Buffer (JPEG)|null>
+// new WebThumbs({make?(bytes) → Promise<Buffer|null>} (tests)); get(file, st, gone?) → Promise<Buffer (JPEG)|null>
 // null: the original is what to show (not a still photo that decodes, see-through, too big to decode, or small already).
+// gone() → whether who asked has gone: with nobody left waiting, it isn't made.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const Img = require('../imgsize.js');
+const IdleWindow = require('../idlewindow.js');
 
 const SIDE = 480;
 const SMALL = 60e3; // bytes: the original costs no more than a round trip
@@ -20,6 +22,8 @@ const LARGE = 24e6; // pixels: 4 bytes each while it's made, so one of these at 
 const KEEP = 8e6; // bytes of small pictures kept: a list drawn again asks again
 const KEEP_N = 500;
 const WAIT_MS = 20000;
+const LOST = Symbol('lost'); // the window went (crashed, stuck, closed) while one was made: that says nothing of the photo
+const SKIP = Symbol('skip'); // nobody waited for it any more
 const IDLE_MS = 60000; // then the window goes (it holds a renderer process); opening it again takes about as long as 3 photos
 
 // It moves in the list today, and one picture wouldn't: GIF, animated WebP, animated PNG (acTL comes before its picture).
@@ -34,7 +38,7 @@ function moves(b) {
 class WebThumbs {
   constructor({ make } = {}) {
     this.make = make || ((b) => this._make(b));
-    this.kept = new Map(); // file, its time and size -> {p, n: bytes}, the longest unused first
+    this.kept = new Map(); // file, its time and size -> {p, n: bytes, lost: times, gone: who waits, until it's begun}, the longest unused first
     this.bytes = 0;
     this.queue = [];
     this.busy = 0;
@@ -42,24 +46,31 @@ class WebThumbs {
     this.win = null;
     this.waits = new Map();
     this.seq = 0;
+    this.stops = 0;
   }
 
-  get(file, st) {
+  get(file, st, gone = () => false) {
+    if (!IdleWindow.allowed()) return Promise.resolve(null); // Linux without a tray: this window closing last would quit the app
     if (st.size <= SMALL || st.size > BIG) return Promise.resolve(null);
     const k = `${file}\n${st.mtimeMs}\n${st.size}`;
-    let e = this.kept.get(k);
-    if (e) this.kept.delete(k);
-    else {
-      e = { n: 0 };
-      e.p = new Promise((done) => this.queue.push({ file, done })).then((b) => {
+    const e = this.kept.get(k) || { n: 0, lost: 0 };
+    this.kept.delete(k);
+    this.kept.set(k, e);
+    if (!e.p) {
+      e.gone = [];
+      e.p = new Promise((done) => this.queue.push({ file, e, done })).then((b) => {
+        // Made when it's asked for again, but one that was lost twice may be what breaks the window.
+        if (b === SKIP || (b === LOST && ++e.lost < 2)) e.p = null;
+        if (b === SKIP || b === LOST) return null;
         if (b && this.kept.get(k) === e) { e.n = b.length; this.bytes += e.n; this._trim(); }
         return b;
       });
     }
-    this.kept.set(k, e);
+    if (e.gone) e.gone.push(gone);
+    const { p } = e;
     this._trim();
     this._next();
-    return e.p;
+    return p;
   }
 
   _trim() {
@@ -72,18 +83,23 @@ class WebThumbs {
 
   _next() {
     while (this.busy < AT_ONCE && this.queue.length) {
-      const { file, done } = this.queue.shift();
+      const { file, e, done } = this.queue.shift();
+      const left = e.gone.every((g) => g());
+      e.gone = null;
+      if (left) { done(SKIP); continue; }
       this.busy++;
       this._one(file).catch(() => null).then((b) => { this.busy--; done(b); this._next(); });
     }
   }
 
   async _one(file) {
+    const { stops } = this;
     const b = await fs.promises.readFile(file);
     const s = Img.size(b);
     if (!s || !Img.fits(b, Img.PIXELS.CLIP) || Math.max(s.w, s.h) <= SIDE || moves(b)) return null;
-    const go = () => this.make(b);
+    const go = () => (stops === this.stops ? this.make(b) : null); // stopped meanwhile: no new window
     const out = await (s.w * s.h > LARGE ? this.large = this.large.then(go, go) : go());
+    if (out === LOST) return LOST;
     return out && out.length < b.length ? out : null;
   }
 
@@ -108,8 +124,8 @@ class WebThumbs {
 
   async _make(b) {
     clearTimeout(this.idle);
-    const win = await this._window();
-    if (win !== this.win) return null;
+    const win = await this._window().catch(() => null);
+    if (!win || win !== this.win) return LOST;
     const id = ++this.seq;
     return new Promise((done) => {
       this.waits.set(id, { done, t: setTimeout(() => this._close(), WAIT_MS) }); // stuck: a new window for the next
@@ -123,10 +139,11 @@ class WebThumbs {
     this.waits.delete(id);
     clearTimeout(w.t);
     if (!this.waits.size) this.idle = setTimeout(() => this._close(), IDLE_MS);
-    w.done(out ? Buffer.from(out) : null);
+    w.done(out && out !== LOST ? Buffer.from(out) : out);
   }
 
   stop() {
+    this.stops++;
     this.queue.splice(0).forEach((q) => q.done(null));
     this.kept.clear();
     this.bytes = 0;
@@ -136,7 +153,7 @@ class WebThumbs {
   _close() {
     const win = this.win;
     this.win = null;
-    for (const id of [...this.waits.keys()]) this._made(id, null);
+    for (const id of [...this.waits.keys()]) this._made(id, LOST);
     clearTimeout(this.idle);
     if (win && !win.isDestroyed()) win.destroy();
   }

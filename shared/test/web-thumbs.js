@@ -137,6 +137,64 @@ const same = (r, bytes, why) => { assert.strictEqual(r.code, 200, why); assert.o
   hub.thumbs = new WebThumbs();
   same(await get(none.thumb), none.bytes, 'no window');
 
+  // ---- the window (Electron's, stood in for) ----
+  let wins = 0, open = 0, last = null, reply = () => {};
+  class BrowserWindow {
+    constructor() {
+      wins++; open++; last = this;
+      const on = (o) => Object.assign(o, { h: {}, on(n, f) { this.h[n] = f; } });
+      on(this);
+      this.webContents = on({ ipc: on({}), send: (_n, id) => reply(id, this) });
+    }
+    loadURL() { return Promise.resolve(); }
+    isDestroyed() { return this.dead; }
+    destroy() { this.dead = true; open--; }
+  }
+  const Module = require('module'), load = Module._load;
+  Module._load = (id, ...a) => (id === 'electron' ? { BrowserWindow } : load(id, ...a));
+  const w = new WebThumbs(), st = (i) => ({ size: 100000, mtimeMs: i });
+  const works = (id, win) => setImmediate(() => win.webContents.ipc.h.webthumb({}, id, SMALL));
+  const crashes = (id, win) => setImmediate(() => win.webContents.h['render-process-gone']());
+  reply = crashes;
+  assert.deepStrictEqual(await Promise.all([w.get(big, st(1)), w.get(big, st(2))]), [null, null], 'it crashed: the originals');
+  reply = works;
+  assert.ok(SMALL.equals(await w.get(big, st(1))) && SMALL.equals(await w.get(big, st(2))), 'made when asked for again');
+  reply = crashes;
+  await w.get(big, st(3));
+  await w.get(big, st(3));
+  n = wins;
+  reply = works;
+  assert.strictEqual(await w.get(big, st(3)), null, 'one that breaks it each time isn’t tried for ever');
+  assert.strictEqual(wins, n);
+
+  // Asked for by a page that's gone: not made, unless somebody else waits for it, or asks later.
+  reply = works;
+  let left = false;
+  const first = [w.get(big, st(4)), w.get(big, st(5))]; // these two are begun
+  const waits = [w.get(big, st(6), () => left), w.get(big, st(7), () => left), w.get(big, st(7))];
+  left = true;
+  await Promise.all(first);
+  const [a6, a7, b7] = await Promise.all(waits);
+  assert.ok(a6 === null && SMALL.equals(a7) && SMALL.equals(b7));
+  assert.ok(SMALL.equals(await w.get(big, st(6))), 'asked for again');
+
+  // Stopped while photos are read: no window comes after.
+  w.stop();
+  n = wins;
+  const cut = [w.get(big, st(8)), w.get(big, st(9)), w.get(big, st(10))];
+  w.stop();
+  assert.deepStrictEqual(await Promise.all(cut), [null, null, null]);
+  assert.ok(wins === n && open === 0 && last.dead, 'no window left');
+
+  // Linux without a tray: no window at all.
+  const Idle = require('../idlewindow.js');
+  Idle.allowed = () => false;
+  assert.strictEqual(await w.get(big, st(11)), null);
+  assert.strictEqual(wins, n);
+  Idle.allowed = () => true;
+  w.stop();
+  Module._load = load;
+
   // ---- the page asks for small ones in its two lists only ----
   const app = fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8');
   assert.strictEqual((app.match(/src: thumbUrl\(x\)/g) || []).length, 2);

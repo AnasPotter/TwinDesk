@@ -52,7 +52,7 @@
 //   folder for the Files app (or null), media (EventEmitter 'change'; state(), do(cmd)) or null,
 //   flick() → shared/flick.js, or null while Flick is off here,
 //   apps(bus, allows) → this computer's app windows for one web device (appsbus.js), or none,
-//   thumbs (shared/web/webthumb.js, made when first asked for): get(file, stat) → Promise<Buffer (a JPEG)|null>,
+//   thumbs (shared/web/webthumb.js, made when first asked for): get(file, stat, gone) → Promise<Buffer (a JPEG)|null>,
 //   extendable() → whether a screen of its own can be made for a web device (Extend).
 // Alerts (clipboard, Drop messages, files, this computer's notifications) go to a device whose page
 // isn't in front: as Web Push (shared/web/webpush.js) when it subscribed, or on its socket.
@@ -640,7 +640,7 @@ class WebHub extends EventEmitter {
   // A photo in the page's lists: a small picture of it, over a slow link in place of megabytes.
   async _thumb(req, res, u, fid, file, st) {
     if (!this.thumbs) this.thumbs = new WebThumbs();
-    const b = await this.thumbs.get(file, st).catch(() => null);
+    const b = await this.thumbs.get(file, st, () => res.destroyed).catch(() => null);
     if (res.destroyed) return undefined; // the page went on meanwhile
     if (!b) { u.searchParams.delete('thumb'); return this._download(req, res, u, fid); } // looked at again: it may be gone by now
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': b.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
