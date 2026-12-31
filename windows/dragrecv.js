@@ -140,8 +140,9 @@ class DragRecv {
     const items = Array.isArray(givenItems) && givenItems.length ? givenItems : [...new Set(fileEntries.map((f) => f.rel.split('/')[0]))].map((n) => ({ name: n, dir: dirs.has(n) }));
     const names = items.slice(0, 50).map((it) => (safeRel(String(it && it.name || 'item')) || 'item').split('/').pop() + (it && it.dir ? '/' : ''));
     try {
+      // Only the folder: _offer makes each file as it comes, and until then the helper's stream waits
+      // (DragSource.cs WaitingStream). One empty file each, made here, stopped the mouse for seconds in a big folder.
       fs.mkdirSync(dir, { recursive: true });
-      for (const f of fileEntries) fs.writeFileSync(f.tmp, '');
     } catch (e) {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
       throw e;

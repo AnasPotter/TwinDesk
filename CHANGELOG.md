@@ -11,6 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **Windows: dragging or pasting a folder with thousands of files** from another device no longer stops the mouse and keyboard before it starts.
+
 ## Released
 
 ## 3.6.5
