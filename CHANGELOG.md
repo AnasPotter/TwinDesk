@@ -11,6 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **Windows, lighter in the tray:** looking for a phone on the USB cable no longer starts three small programs every 2 seconds.
+
 ## Released
 
 ## 3.6.5

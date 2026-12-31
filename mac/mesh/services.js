@@ -44,6 +44,7 @@ function startServices({ server, getSettings, pushState, shown = () => true, onH
   const s = getSettings;
   server.setMaxListeners(50); // one 'client'/'closed' listener per feature
   const helper = new Helper();
+  require('../../shared/usbadb.js').watch(helper); // a phone on the USB cable: IOKit tells (no ioreg every 2 s)
   const displays = new Displays(helper, s);
   const hub = new AudioHub(helper, s);
   const stream = new StreamSet({ hub: meshHub, server, displays, make: (peer) => new Stream(peer, displays, s, hub) }); // one Stream per connected device

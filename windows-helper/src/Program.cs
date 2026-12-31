@@ -302,9 +302,12 @@ namespace MacShare
             try { c = Json.Parse(line); }
             catch (Exception) { return; }
             if (c == null) return;
-            capture.Touch(); // any command resets the dead-man timer
-            Injector.Heard(); // … and says main isn't frozen (Inject.cs WatchSilence)
             string cmd = Json.Str(c, "cmd", "");
+            if (cmd != "usbWatch") // asked every 2 s whatever the pointer does (usbadb.js): no sign that it is looked after
+            {
+                capture.Touch(); // any other command resets the dead-man timer
+                Injector.Heard(); // … and says main isn't frozen (Inject.cs WatchSilence)
+            }
             string error = null;
             try
             {
