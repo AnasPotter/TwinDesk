@@ -240,6 +240,7 @@ class Link {
     ws.on('upgrade', (res) => {
       ws.fp = P.normFingerprint(res.socket.getPeerCertificate().fingerprint256);
     });
+    ws.on('open', () => { if (ws._socket) ws._socket.on('data', () => { ws.lastBytes = Date.now(); }); }); // pieces of a big message: heard (#904)
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       ws.lastRx = Date.now();
@@ -457,7 +458,7 @@ class Link {
       const now = Date.now();
       for (const ws of [this.ws, this.alt]) {
         if (!ws || !ws.transport) continue;
-        let rx = Math.max(ws.lastRx, (ws.transport === 'ble' && this.ble && this.ble.lastDown) || 0); // a big message's bytes count too
+        let rx = Math.max(ws.lastRx, ws.lastBytes || 0, (ws.transport === 'ble' && this.ble && this.ble.lastDown) || 0); // a big message's bytes count too
         // Quiet links (shared/quiet.js): both ends idle, a ping every few minutes. Not through Bluetooth.
         if (ws.transport !== 'ble' && ws.readyState === WebSocket.OPEN) {
           const q = Quiet.tick(ws, now, rx, (m) => ws.send(JSON.stringify(m)));

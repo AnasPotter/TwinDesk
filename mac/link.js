@@ -299,12 +299,14 @@ class Link extends EventEmitter {
       oneIce: OnePort.guest(msg.one, this.ws), // everything through its one port (shared/oneport.js); null: as ever
       fxPlainMsg: msg.fxPlain, // unencrypted file transfers (shared/fastfile.js parsePlain); older hosts: none
     };
+    const sock = this.ws;
+    if (sock._socket) sock._socket.on('data', () => { sock.lastBytes = Date.now(); }); // pieces of a big message: heard (#904)
     const beat = () => {
       const ws = this.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
       // Quiet links (shared/quiet.js): both ends idle, a ping every few minutes.
-      const q = Quiet.tick(ws, now, this.lastRx, (m) => ws.send(JSON.stringify(m)));
+      const q = Quiet.tick(ws, now, Math.max(this.lastRx, ws.lastBytes || 0), (m) => ws.send(JSON.stringify(m)));
       if (q.quiet) {
         if (q.dead) { this.lastError = 'Stopped answering'; ws.terminate(); }
         else if (q.ping) this._raw({ t: T.PING, ts: now });
