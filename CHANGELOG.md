@@ -11,6 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **TwinDesk Web shows lists of photos sooner over a slow network:** Files and Drop load a small preview of each one. Opening or saving still gives the photo itself.
+
 ## Released
 
 ## 3.6.5
