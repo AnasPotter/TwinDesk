@@ -171,11 +171,12 @@ class DriveLink {
     } else if (!this.theyHello) {
       return true;
     } else if (m.t === T.DRIVE_INDEX || m.t === T.DRIVE_UPDATE) {
+      const look = m.t === T.DRIVE_INDEX && !this.inIndex; // one scan for a whole index (shared/drive.js merge())
       if (m.t === T.DRIVE_INDEX) {
         if (!this.inIndex) this.broken = false; // a new index: it covers what didn't come before
         this.inIndex = m.last === false;
       }
-      this._merge(Array.isArray(m.entries) ? m.entries.slice(0, PART) : [], this._mark(m), m.t === T.DRIVE_UPDATE);
+      this._merge(Array.isArray(m.entries) ? m.entries.slice(0, PART) : [], this._mark(m), m.t === T.DRIVE_UPDATE, look);
     } else if (m.t === T.DRIVE_WANT) {
       this._put(m);
     } else if (m.t === T.DRIVE_GONE) {
@@ -212,8 +213,8 @@ class DriveLink {
     part(0);
   }
 
-  // What came from the other side isn't sent back to it: 5,000 files coming would be 5,000 messages there,
-  // and a look at its folder for each. Their numbers go with the next change here, or alone once everything came (or no more does).
+  // What came from the other side isn't sent back to it: 5,000 files coming would be 5,000 messages there
+  // (an older TwinDesk also looks at its whole folder for each). Their numbers go with the next change here, or alone once everything came (or no more does).
   _update(entries, range, echo = null) {
     if (!this.ready || !this.saidHello) return;
     if (range) this.held = this.held ? { ...this.held, to: range.to } : { ...range };
@@ -252,7 +253,7 @@ class DriveLink {
     return at && at.e === r.e && at.n === r.from ? { e: r.e, n: r.to } : null;
   }
 
-  async _merge(entries, mark, update = false) {
+  async _merge(entries, mark, update, look) {
     if (update && !entries.length) { // only a place in their index (_update): no look at the folder for it
       if (mark && !this.broken) this.candidate = mark;
       return this._settle();
@@ -261,7 +262,7 @@ class DriveLink {
     if (mark && !this.broken) this.candidate = mark;
     let pulls = [];
     try {
-      pulls = await this.drive.merge(entries, this.peerName(), this);
+      pulls = await this.drive.merge(entries, this.peerName(), this, look);
     } catch {
       pulls = Object.defineProperty([], 'deferred', { value: true });
     }

@@ -83,6 +83,11 @@ device in the middle (A meets B, later B meets C).
 - On the Mac and Windows, two names that differ only in case can't both exist, so the second one
   is skipped there the same way.
 
+What another device sends is merged with what is in the folder at that moment. The first part of an
+index starts with a full scan. The other parts, and updates, look only at the files they would change,
+right before changing them, and scan the folder only when one isn't as the index says (once per
+message at most). So 50,000 files are 1 scan, not 50, and a change made a moment ago still counts.
+
 One queue (`_run`) handles every change, so a scan, a merge and a download never race. A file still
 downloading isn't taken for a deletion by a scan meanwhile.
 
@@ -123,8 +128,8 @@ it again. Another epoch (that app restarted), or no `have` (an older TwinDesk): 
 before. Without this a link that kept dropping sent every device's whole index every time it came
 back: 10,000 files are about 2.5 MB, to each computer.
 
-What came from the other side isn't sent back to it. Each message there means a look at the whole
-folder, so 5,000 files used to cost 5,000 of those. Their numbers go in one `drive.update` with no
+What came from the other side isn't sent back to it. 5,000 files used to come back as 5,000
+messages, each with a look at the whole folder there. Their numbers go in one `drive.update` with no
 entries once everything is here.
 
 The parts of an index go 100 ms apart, not all at once, and stop when the session ends. A computer
