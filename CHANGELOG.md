@@ -11,6 +11,8 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **TwinDesk Web opens with far less data:** a phone keeps the page's files and only asks whether they changed, and what is sent is compressed.
+
 ## Released
 
 ## 3.6.5

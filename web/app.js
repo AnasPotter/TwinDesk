@@ -1014,7 +1014,8 @@
     color: (id) => PAGE[id].c, accent: () => prefs.accent || '#0a84ff', media: () => S.media, pcId: () => (S.pc && S.pc.id) || '',
     offerCopy: (t) => offerCopy(t), freeScreen: () => closeOverlay(),
   };
-  const script = (src) => new Promise((ok, no) => document.head.append(el('script', { src, onload: ok, onerror: () => no(new Error(src)) })));
+  const VER = (/\?v=.*$/.exec((document.currentScript && document.currentScript.src) || '') || [''])[0]; // these files' too (shared/web/webfiles.js)
+  const script = (src) => new Promise((ok, no) => document.head.append(el('script', { src: src + VER, onload: ok, onerror: () => no(new Error(src)) })));
   function part(id) {
     if (!coming[id]) {
       coming[id] = (async () => { for (const src of PARTS[id]) await script(src).catch((e) => { if (!src.startsWith('/deck-lang/')) throw e; }); return (LIVE[id] = window.TDParts[id](KIT)); })();

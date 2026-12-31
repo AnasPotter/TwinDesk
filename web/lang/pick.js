@@ -12,5 +12,6 @@
     lang = /^zh/.test(b) ? (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(b) ? 'zh-TW' : 'zh-CN') : /^ru/.test(b) ? 'ru' : /^tr/.test(b) ? 'tr' : /^pt/.test(b) ? 'pt-BR' : /^de/.test(b) ? 'de' : /^es/.test(b) ? 'es' : /^(?:he|iw)/.test(b) ? 'he' : /^pl/.test(b) ? 'pl' : /^pa(?:-guru(?:-|$)|-(?![a-z]{4}(?:-|$))(?!pk(?:-|$))[a-z0-9]+(?:-|$)|$)/.test(b) ? 'pa' : /^it/.test(b) ? 'it' : /^uk/.test(b) ? 'uk' : /^si(-|$)/.test(b) ? 'si' : /^(?:id|in)(-|$)/.test(b) ? 'id' : /^fr(-|$)/.test(b) ? 'fr' : /^ar(-|$)/.test(b) ? 'ar' : /^fa(-|$)/.test(b) ? 'fa' : /^ko(-|$)/.test(b) ? 'ko' : 'en';
   }
   if (KNOWN.indexOf(lang) < 0) return;
-  document.write('<script src="/lang/' + lang + '.js"></' + 'script>');
+  var v = /\?v=[^"]*$/.exec((document.currentScript && document.currentScript.src) || ''); // the page's version (shared/web/webfiles.js)
+  document.write('<script src="/lang/' + lang + '.js' + (v ? v[0] : '') + '"></' + 'script>');
 })();
