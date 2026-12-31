@@ -21,7 +21,10 @@
 //   drop.who  {} ← phone; {members: [{id, name, os, online}]} → phone: who it can send to (this computer
 //             first), on link up and whenever the phone asks (its Drop page opened)
 //   item: {id, from, name, os, at, to: '*' | device id, text?, file?: {name, size, mime, data (base64)}}
-// A phone (leaf) is sent only what it may see: to everyone, to it, or from it. Older apps ignore drop.*.
+// A phone (leaf) is sent only what it may see: to everyone, to it, or from it, and on drop.hi only what
+// it has room for (it keeps less than a computer, and would lack again what it threw away). What it deleted
+// for itself isn't known here, so what may still fit goes once each time the app runs. Older apps ignore
+// drop.*.
 //
 // settings().drop: {on (default true), blocked: {id: name}}: a blocked device's messages aren't shown or
 // announced here (a computer still passes them on, as it does the others' private ones). Off: drop.* is
@@ -46,6 +49,9 @@ const MAX_FILE = 5 * 1024 * 1024;
 const MAX_TEXT = 8000;
 const KEEP = 500;
 const KEEP_BYTES = 200 * 1024 * 1024;
+// What a phone keeps (Drop.kt, Drop.swift: KEEP, KEEP_BYTES), the oldest going first as in _trim.
+const LEAF_KEEP = 300;
+const LEAF_BYTES = 100 * 1024 * 1024;
 const HELLO_MS = 4000; // a device with Drop on has said hello this long after it connected
 const HI_IDS = 300;
 const MAX_ANSWER = 150;
@@ -94,13 +100,14 @@ class DropRoom extends EventEmitter {
     super();
     Object.assign(this, {
       os: '', neighbors: () => [], send: () => false, isLeaf: () => false, members: () => [], onChange: () => {}, onNew: () => {},
-      keep: KEEP, keepBytes: KEEP_BYTES, now: () => Date.now(),
+      keep: KEEP, keepBytes: KEEP_BYTES, leafKeep: LEAF_KEEP, leafBytes: LEAF_BYTES, now: () => Date.now(),
     }, o);
     this.root = path.join(this.dir, 'drop');
     this.file = path.join(this.root, 'room.json');
     this.items = null; // loaded on first use
     this.upAt = new Map(); // id -> when its link came up
     this.heardAt = new Map(); // id -> when it last said something: it has Drop on (offFor)
+    this.offered = new Map(); // phone id -> the ids it was sent since the app started (_fits)
     this.byId = new Map();
     this.k = 0; // local arrival counter: unread = theirs with k > read
     this.readK = 0;
@@ -209,8 +216,14 @@ class DropRoom extends EventEmitter {
   _flood(msg, except, x) {
     for (const id of this.neighbors()) {
       if (id === except || id === this.self || !this._canSee(id, x)) continue;
-      this.send(id, msg);
+      if (this.send(id, msg) !== false && this.isLeaf(id)) this._offer(id).add(x.id);
     }
+  }
+
+  // The items a phone was sent since the app started.
+  _offer(id) {
+    if (!this.offered.has(id)) this.offered.set(id, new Set());
+    return this.offered.get(id);
   }
 
   // ---- the links ----
@@ -266,7 +279,8 @@ class DropRoom extends EventEmitter {
     const buried = new Set(Array.isArray(m.gone) ? m.gone.filter((x) => typeof x === 'string').slice(0, HI_IDS) : []);
     const since = Number(m.since) || 0;
     // What it hasn't got, and deletions it hasn't heard of (it still has the message).
-    const lack = this.items.filter((x) => !x.hid && (!have.has(x.id) || (x.gone && !buried.has(x.id))) && x.at >= since && this._canSee(from, x)).slice(-MAX_ANSWER);
+    let lack = this.items.filter((x) => !x.hid && (!have.has(x.id) || (x.gone && !buried.has(x.id))) && x.at >= since && this._canSee(from, x));
+    lack = this.isLeaf(from) ? this._fits(from, lack, have, buried) : lack.slice(-MAX_ANSWER);
     let batch = [];
     let size = 0;
     for (const x of lack) {
@@ -278,6 +292,46 @@ class DropRoom extends EventEmitter {
       size += n;
     }
     if (batch.length) this.send(from, { t: T.MSGS, items: batch });
+  }
+
+  // Of what a phone lacks, what it would keep: newest first until it is full, as it trims (the first that
+  // doesn't fit takes everything older with it). Deletions of what it has always go, and first: they make
+  // room for the rest.
+  _fits(id, lack, have, buried) {
+    const send = new Set(lack);
+    // Its own items aren't sent back: it doesn't take them (see _take).
+    const room = this.items.filter((x) => have.has(x.id) ? this._canSee(id, x) : send.has(x) && (x.gone || x.from !== id));
+    const weigh = (x) => (x.file ? x.file.size || 0 : x.had || 0);
+    const holds = (x) => have.has(x.id) && !send.has(x) && !buried.has(x.id);
+    const oldest = room.findIndex((x) => have.has(x.id));
+    const offered = this._offer(id);
+    for (const x of offered) if (!this.byId.has(x)) offered.delete(x);
+    const out = [];
+    const dels = [];
+    let held = 0; // bytes of what it has
+    let fresh = 0; // and of what it lacks
+    let full = false;
+    let packed = false; // full, if it still has every file it knows
+    for (let i = room.length - 1; i >= 0; i -= 1) {
+      const x = room[i];
+      const size = weigh(x);
+      if (have.has(x.id)) {
+        if (send.has(x)) dels.push(x);
+        else if (holds(x)) held += size;
+        continue;
+      }
+      fresh += size;
+      // It may have deleted files for itself, so what it has can weigh less than here: an item newer than
+      // its oldest (never trimmed there, so missed) is held back only when the missed ones alone fill it.
+      full = full || room.length - i > this.leafKeep || fresh > this.leafBytes;
+      packed = packed || (i < oldest && fresh + held > this.leafBytes);
+      if (full) offered.add(x.id); // what's newer fills it: not when that has arrived either
+      else if (!packed || !offered.has(x.id)) out.push(x);
+    }
+    const first = dels.slice(0, MAX_ANSWER);
+    const rest = out.slice(0, MAX_ANSWER - first.length).reverse();
+    for (const x of rest) offered.add(x.id);
+    return [...first, ...rest];
   }
 
   // An item from a link: kept and passed on the first time. True when the room changed.
@@ -333,6 +387,15 @@ class DropRoom extends EventEmitter {
     x.gone = true;
   }
 
+  // Deleted for me: the size stays, as a phone that has the file still gives it room (_fits).
+  _hide(x) {
+    this._dropFile(x);
+    if (x.file) x.had = x.file.size;
+    delete x.text;
+    delete x.file;
+    x.hid = true;
+  }
+
   // ---- this device ----
 
   post({ to = '*', text = '', file = null } = {}) {
@@ -379,12 +442,7 @@ class DropRoom extends EventEmitter {
       if (x.from !== this.self) return false;
       this._bury(x);
       this._flood({ t: T.DEL, id: x.id, from: x.from, at: x.at, to: x.to }, null, x);
-    } else {
-      this._dropFile(x);
-      delete x.text;
-      delete x.file;
-      x.hid = true;
-    }
+    } else this._hide(x);
     this._save();
     this.onChange();
     return true;
@@ -392,7 +450,7 @@ class DropRoom extends EventEmitter {
 
   clear() {
     this._load();
-    for (const x of this.items) if (this._mine(x) && !x.hid && !x.gone) { this._dropFile(x); delete x.text; delete x.file; x.hid = true; }
+    for (const x of this.items) if (this._mine(x) && !x.hid && !x.gone) this._hide(x);
     this._save();
     this.onChange();
   }
@@ -481,4 +539,4 @@ const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'im
 // By its extension: a file merely named "png" (or a hidden ".png") has none, so it isn't a picture.
 function mimeOf(p) { return MIME[path.extname(String(p)).slice(1).toLowerCase()] || 'application/octet-stream'; }
 
-module.exports = { DropRoom, T, clean, normalize, MAX_FILE, MAX_TEXT, KEEP, HI_IDS, mimeOf };
+module.exports = { DropRoom, T, clean, normalize, MAX_FILE, MAX_TEXT, KEEP, LEAF_KEEP, LEAF_BYTES, HI_IDS, mimeOf };
