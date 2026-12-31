@@ -1084,7 +1084,8 @@ class WebHub extends EventEmitter {
   // A web device hears about it when its page isn't in front: a visible page shows it itself.
   // Hidden but connected (iOS kept it running, a background tab) with no push: on its socket, for the
   // page to show as a notification. Push when subscribed: it works with the page closed too.
-  _alert(dev, kind, { title, body, go }, testWs) {
+  // later: the caller saves the devices, once for several alerts; true when there's something to save.
+  _alert(dev, kind, { title, body, go, later }, testWs) {
     if (!dev) return;
     const a = this._alertsOf(dev);
     if (kind !== 'test' && !a[kind]) return;
@@ -1096,7 +1097,7 @@ class WebHub extends EventEmitter {
       this.alertTimers.delete(key);
       if (kind !== 'test') dev.unread = (dev.unread || 0) + 1;
       const msg = {
-        kind, tag: kind === 'clip' ? 'clip' : kind === 'test' ? 'test' : `${kind}-${Date.now()}`,
+        kind, tag: kind === 'clip' ? 'clip' : kind === 'test' ? 'test' : `${kind}-${Date.now()}-${dev.unread}`, // several in one millisecond stay several
         title: str(title, 120), body: a.preview || kind === 'test' ? str(body, 400) : kind === 'clip' ? 'Open TwinDesk to copy it' : 'Open TwinDesk to see it',
         go: go || '', badge: a.badge ? dev.unread || 0 : 0, pc: this.self().name,
       };
@@ -1115,14 +1116,15 @@ class WebHub extends EventEmitter {
       } else if (socks.length) {
         for (const ws of socks) this._sendWs(ws, { t: 'alert', ...msg });
         if (testWs) this._sendWs(testWs, { t: 'push.result', ok: true, local: true });
-      } else return;
-      this._saveDevices();
+      } else return false;
+      if (!later) this._saveDevices();
+      return true;
     };
     // A burst of copies: one alert, the last.
     if (kind === 'clip') {
       clearTimeout(this.alertTimers.get(key));
       this.alertTimers.set(key, setTimeout(fire, 1200));
-    } else fire();
+    } else return fire();
   }
 
   // ---- the Drop: messages and files, per device ----
@@ -1150,21 +1152,27 @@ class WebHub extends EventEmitter {
       file: x.file ? { fid: x.file.fid, name: x.file.name, size: x.file.size, got: x.file.got || 0, saved: x.file.saved || 0 } : undefined };
   }
 
-  _chatAdd(devId, item) {
+  // One item or several: the whole conversation is written once, before the device hears of any of them.
+  _chatAdd(devId, ...items) {
     const list = this._chat(devId);
-    const full = { id: crypto.randomUUID(), at: Date.now(), ...item };
-    if (full.file && !full.file.fid) full.file.fid = crypto.randomBytes(9).toString('base64url');
-    list.push(full);
+    // Each its own time, the last one now: lists sort by it, and the page counts what's new by it.
+    const at = Date.now() - items.length + 1;
+    const added = items.map((item, i) => ({ id: crypto.randomUUID(), at: at + i, ...item }));
+    for (const full of added) if (full.file && !full.file.fid) full.file.fid = crypto.randomBytes(9).toString('base64url');
+    list.push(...added);
     if (list.length > CHAT_KEEP) list.splice(0, list.length - CHAT_KEEP);
     try { writeJson(this._chatFile(devId), list); } catch (_) {}
-    this._send(devId, { t: 'chat.add', item: this._public(full) });
-    if (full.from === 'pc') {
-      const dev = this.devices.find((d) => d.id === devId);
-      if (full.file) this._alert(dev, 'files', { title: `${this.self().name} sent a file`, body: full.file.name, go: full.kind === 'files' ? 'files' : 'drop' });
-      else this._alert(dev, 'drop', { title: this.self().name, body: full.text, go: 'drop' });
+    const dev = this.devices.find((d) => d.id === devId);
+    let told = false;
+    for (const full of added) {
+      this._send(devId, { t: 'chat.add', item: this._public(full) });
+      if (full.from !== 'pc') continue;
+      if (full.file) told = this._alert(dev, 'files', { title: `${this.self().name} sent a file`, body: full.file.name, go: full.kind === 'files' ? 'files' : 'drop', later: true }) || told;
+      else told = this._alert(dev, 'drop', { title: this.self().name, body: full.text, go: 'drop', later: true }) || told;
     }
+    if (told) this._saveDevices();
     this.emit('change');
-    return full;
+    return added[0];
   }
 
   _chatDel(devId, id) {
@@ -1187,15 +1195,15 @@ class WebHub extends EventEmitter {
   // kind 'files': to its Files page (Receive); 'drop': into the conversation.
   sendFiles(devId, paths, kind = 'files') {
     if (!this.devices.some((d) => d.id === devId)) return 0;
-    let n = 0;
+    const items = [];
     for (const p of (paths || []).slice(0, 200)) {
       let st;
       try { st = fs.statSync(p); } catch (_) { continue; }
       if (!st.isFile()) continue; // folders: not yet (a phone saves files, not folders)
-      this._chatAdd(devId, { from: 'pc', kind: kind === 'drop' ? 'drop' : 'files', file: { name: path.basename(p), size: st.size, path: p } });
-      n++;
+      items.push({ from: 'pc', kind: kind === 'drop' ? 'drop' : 'files', file: { name: path.basename(p), size: st.size, path: p } });
     }
-    return n;
+    if (items.length) this._chatAdd(devId, ...items);
+    return items.length;
   }
 
   deleteItem(devId, id) {
