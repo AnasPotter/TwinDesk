@@ -166,7 +166,9 @@ vectors are in `shared/test/inputlane-vectors.json`, and `native/tdfast` is test
 - `td_bind`, `td_start`, `td_active`, `td_drive_reset`, `td_move`, `td_fence`, `td_send_event`,
   `td_driven`, `td_hold`, `td_fence_apply` and `td_close`.
 - One thread with no async runtime. A 1 ms receive timeout drives the throttle, the tail resends
-  and the pings.
+  and the pings. A move more than 2 ms after the last one sent goes at once even if an earlier one
+  still waits for that thread. Windows ends the timeout only at its clock's tick (up to 15.6 ms), so
+  there a high-resolution timer, set only while a move waits, sends the last one on time (`gap.rs`).
 - `td_move` runs on the input hook's thread and never blocks.
 - **Nothing is allocated per move.**
 
