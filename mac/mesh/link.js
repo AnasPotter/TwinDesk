@@ -822,6 +822,7 @@ class Link extends EventEmitter {
           this._raw({ t: T.PING, ts: now });
           this.upgradeIfBetter();
         }
+        if (this.pairing) Quiet.moved(ws, ws.address, this.resolveAddress(this.pairing.macId), now);
         return;
       }
       rx = q.rx;

@@ -54,6 +54,8 @@ sleep (`shared/quiet.js`, `Link.kt`, `Link.swift`):
 - Quiet: one ping every **5 min** (a computer that restarted can't leave a dead session up), closed
   after **11 min** of silence. A message sent while quiet is followed by one ping (a **probe**). With
   no answer within 8 s the socket closes, and the session comes back as after any drop.
+- A computer connected to a host it now sees only at another address (discovery) sends one probe too:
+  the host may have moved to another Wi-Fi. At most one every 5 min.
 - Leaving quiet, the 8 s limit counts from then. Bluetooth sockets never go quiet.
 - The input lane (tdv2) between computers keeps its own 1 s idle ping.
 

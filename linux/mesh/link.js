@@ -634,6 +634,7 @@ class Link {
         if (q.quiet) {
           if (q.dead) { if (ws === this.ws) this.lastError = '{Name} stopped answering'; ws.terminate(); }
           else if (q.ping) { ws.lastPing = now; ws.lastTx = now; ws.send(JSON.stringify({ t: T.PING, ts: now })); }
+          if (this.pairing) Quiet.moved(ws, ws.address, this._seen(), now);
           continue;
         }
         rx = q.rx;

@@ -308,6 +308,7 @@ class Link extends EventEmitter {
       if (q.quiet) {
         if (q.dead) { this.lastError = 'Stopped answering'; ws.terminate(); }
         else if (q.ping) this._raw({ t: T.PING, ts: now });
+        if (this.host) Quiet.moved(ws, this.address, this._seen(this.host), now);
         return;
       }
       if (now - q.rx > P.TIMEOUT_MS) {
