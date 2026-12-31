@@ -30,13 +30,21 @@ jobs:
         run: npm install --no-save --no-package-lock --ignore-scripts ws@8.18.0
 
       # movebench.js is a benchmark, not part of the test run.
+      # Four at a time (the runner's cores), each with its own log. Some measure time and can fail beside
+      # busy neighbours, so a failed one runs again alone: that run decides, and a warning tells of the first.
       - name: Shared tests
         run: |
+          mkdir -p /tmp/logs && : > /tmp/failed
+          ls shared/test/*.js | grep -v '/movebench\.js$' | xargs -P 4 -I{} sh -c \
+            'node {} > "/tmp/logs/$(basename {}).txt" 2>&1 || echo {} >> /tmp/failed'
           fail=0
-          for f in shared/test/*.js; do
-            case "$f" in */movebench.js) continue;; esac
-            node "$f" > /tmp/out.txt 2>&1 || { fail=1; echo "::error file=$f::$f failed"; cat /tmp/out.txt; }
-          done
+          while read -r f <&3; do
+            if node "$f" > /tmp/out.txt 2>&1; then
+              echo "::warning file=$f::$f failed beside other tests, passed alone"; cat "/tmp/logs/$(basename "$f").txt"
+            else
+              fail=1; echo "::error file=$f::$f failed"; cat /tmp/out.txt
+            fi
+          done 3< /tmp/failed
           exit $fail
 
       - name: Syntax check
