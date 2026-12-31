@@ -11,6 +11,9 @@ Everyone who sent code, reported a problem or tested is thanked under their vers
 
 ## Unreleased
 
+- **A long kept history opens at once:** with Keep history on and not looked at for months, opening it could hold TwinDesk up,
+  mouse and keyboard with it, for a minute or have it started again.
+
 ## Released
 
 ## 3.6.5

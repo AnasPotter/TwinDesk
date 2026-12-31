@@ -110,18 +110,45 @@ class HistKeep {
     if (lines.length) {
       const k = JSON.parse(fs.readFileSync(this.keyFile, 'utf8'));
       const priv = crypto.createPrivateKey({ key: this.wrap.decrypt(Buffer.from(k.priv, 'base64')), format: 'der', type: 'pkcs8' });
-      for (const l of lines) {
-        try {
-          const rec = JSON.parse(l);
-          if (Number(rec.t) < since) continue;
-          items = merge(this._open(rec, priv), items, Infinity);
-        } catch (_) { /* a broken line: skipped */ }
-      }
+      items = this._newest(lines, since, priv);
     }
     items = items.filter((x) => Number(x.at) >= since).slice(0, this.max);
     this.unlocked = items;
     this._compact();
     return items;
+  }
+
+  // The newest max items of the lines. It runs on the main thread, and a history not looked at for
+  // months has a line for each copy: so the newest lines first, merged once, and those that can't
+  // add to the newest max (nothing in a line is newer than its t) are never opened.
+  _newest(lines, since, priv) {
+    const recs = [];
+    lines.forEach((l, i) => {
+      try {
+        const rec = JSON.parse(l);
+        const t = Number(rec.t);
+        if (!(t < since)) recs.push({ rec, i, t: Number.isNaN(t) ? Infinity : t }); // no time to go by: opened
+      } catch (_) { /* a broken line: skipped */ }
+    });
+    recs.sort((p, q) => q.t - p.t || q.i - p.i);
+    const got = [];
+    const ats = new Map(); // each item once: its key → its newest time
+    let look = 0; // lines to open before looking again whether that's enough (a sort each time)
+    for (const { rec, i, t } of recs) {
+      if (ats.size >= this.max && --look < 0) {
+        // Older only, not as old: of two at the same time the later line's comes first.
+        if (t < [...ats.values()].sort((p, q) => q - p)[this.max - 1]) break;
+        look = 64;
+      }
+      try {
+        const list = [...this._open(rec, priv)];
+        const keys = list.map(keyOf); // throws for a bad item before any of the line is taken
+        list.forEach((x, n) => { const at = Number(x.at); if (!(ats.get(keys[n]) >= at)) ats.set(keys[n], at); });
+        got.push({ i, list });
+      } catch (_) { /* a broken line: skipped */ }
+    }
+    got.sort((p, q) => q.i - p.i);
+    return merge(got.flatMap((g) => g.list), [], this.max);
   }
 
   // Old lines go without opening them (their t), at start and now and then.
@@ -157,12 +184,15 @@ class HistKeep {
   }
 }
 
-// Newest first, the same item (its id, else its time and text) once.
+// The same item: its id, else its time and text.
+const keyOf = (x) => (x.id ? 'i' + x.id : 't' + x.at + ':' + (x.text || x.title || ''));
+
+// Newest first, the same item once.
 function merge(a, b, max) {
   const seen = new Set();
   const out = [];
   for (const x of [...a, ...b].sort((p, q) => Number(q.at) - Number(p.at))) {
-    const k = x.id ? 'i' + x.id : 't' + x.at + ':' + (x.text || x.title || '');
+    const k = keyOf(x);
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(x);
