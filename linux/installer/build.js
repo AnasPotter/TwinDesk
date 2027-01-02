@@ -63,7 +63,7 @@ function copyDeps(names, seen = new Set()) {
 const RELEASE_DEPENDS = ['libgtk-3-0 | libgtk-3-0t64', 'libwebkit2gtk-4.1-0', 'libayatana-appindicator3-1', 'libsecret-1-0', 'libxss1', 'libxtst6', 'libxi6', 'libxrandr2', 'libxfixes3',
   'libxdamage1', 'libxcomposite1', 'libxext6', 'libxcb-xfixes0', 'libsdl2-2.0-0', 'libpangocairo-1.0-0', 'libpipewire-0.3-0 | libpipewire-0.3-0t64', 'libwayland-client0', 'libopus0', 'libpulse0',
   'libva2', 'libva-drm2', 'libva-x11-2', 'libdrm2', 'libssl3 | libssl3t64', 'libpng16-16 | libpng16-16t64', 'libsqlite3-0', 'libcurl4 | libcurl4t64', 'xdg-utils',
-  'openssl', 'dbus', 'pulseaudio-utils | pipewire-pulse', 'policykit-1 | pkexec', 'libglib2.0-0 | libglib2.0-0t64'];
+  'openssl', 'dbus', 'pulseaudio-utils', 'policykit-1 | pkexec', 'libglib2.0-0 | libglib2.0-0t64'];
 
 // The folder electron-builder would have made, with our own programs: twindesk, its engine beside it, and resources/app.
 function unpacked() {
@@ -204,7 +204,8 @@ async function main() {
         // repository could not carry both. Each conflicts with and replaces the other, since
         // both install the same files: installing one takes the other's place, either way round.
         packageName: FULL_KVM ? 'twindesk-fullkvm' : 'twindesk',
-        // Electron's own needs plus what TwinDesk calls: openssl (host certificate), pactl (sound),
+        // Electron's own needs plus what TwinDesk calls: openssl (host certificate), pactl (sound; only
+        // pulseaudio-utils has it, PipeWire's pipewire-pulse doesn't, and it needs no PulseAudio server, #1031),
         // dbus-monitor (notifications), pkexec (firewall / input access fixes), GIO (the helper's
         // Bluetooth and the Wi-Fi it moves to (NetworkManager) are for devices not on this network:
         // recommended, not needed. wl-clipboard serves the clipboard on Wayland compositors (GNOME
@@ -212,7 +213,7 @@ async function main() {
         // server are suggested so apt doesn't pull a daemon or wrong portal onto every desktop.
         depends: RELEASE ? RELEASE_DEPENDS : ['libgtk-3-0 | libgtk-3-0t64', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils',
           'libatspi2.0-0 | libatspi2.0-0t64', 'libuuid1', 'libsecret-1-0', 'libxi6', 'libxrandr2', 'libxfixes3',
-          'openssl', 'dbus', 'pulseaudio-utils | pipewire-pulse', 'policykit-1 | pkexec', 'libglib2.0-0 | libglib2.0-0t64'],
+          'openssl', 'dbus', 'pulseaudio-utils', 'policykit-1 | pkexec', 'libglib2.0-0 | libglib2.0-0t64'],
         recommends: ['bluez', 'network-manager', 'wl-clipboard', ...(FULL_KVM ? ['python3-gi', 'gstreamer1.0-pipewire', 'gstreamer1.0-plugins-base'] : []), ...(ARCH === 'x64' ? [] : ['adb'])],
         priority: 'optional',
         // Through fpm: electron-builder's deb options have no `suggests` (it refuses the whole configuration).

@@ -130,20 +130,24 @@ void Mic::on() {
     if (!js::truthy(on_.cfg()["micReceive"])) return off([w = std::exchange(waiting_, {})] { for (const auto &f : w) f(); }); // turned off meanwhile
     for (const auto &f : std::exchange(waiting_, {})) f();
   };
+  const auto there = [this, done] { // pactl is there now: what said that it wasn't goes
+    if (status_["error"].s().find("TwinDesk microphone") != std::string::npos) status_.set("error", "");
+    done("");
+  };
   if (!modules_.empty()) return on_.soon([done, alive = alive_] { if (*alive) done(""); });
-  on_.pactl({"list", "short", "sinks"}, [this, done, alive = alive_](bool ok, const std::string &have) {
+  on_.pactl({"list", "short", "sinks"}, [this, done, there, alive = alive_](bool ok, const std::string &have) {
     if (!*alive) return;
-    if (!ok) return done("pactl isn’t there: install pulseaudio-utils (PipeWire: pipewire-pulse) for the TwinDesk microphone");
+    if (!ok) return done("pactl isn’t there: install pulseaudio-utils for the TwinDesk microphone (PipeWire’s pipewire-pulse doesn’t have it)");
     for (size_t at = 0; at < have.size();) { // left by an earlier run: use it
       const size_t end = std::min(have.find('\n', at), have.size()), a = have.find('\t', at);
-      if (a < end && have.substr(a + 1, std::min(have.find('\t', a + 1), end) - a - 1) == SINK) return done("");
+      if (a < end && have.substr(a + 1, std::min(have.find('\t', a + 1), end) - a - 1) == SINK) return there();
       at = end + 1;
     }
-    on_.pactl({"load-module", "module-null-sink", "sink_name=" + SINK, "sink_properties=device.description=TwinDesk-Microphone-output"}, [this, done, alive](bool ok, const std::string &sink) {
+    on_.pactl({"load-module", "module-null-sink", "sink_name=" + SINK, "sink_properties=device.description=TwinDesk-Microphone-output"}, [this, done, there, alive](bool ok, const std::string &sink) {
       if (!*alive) return;
-      const auto made = [this, done, sink = ok ? sink : ""](const std::string &source) {
+      const auto made = [this, done, there, sink = ok ? sink : ""](const std::string &source) {
         for (const std::string &x : {sink, source}) if (!x.empty()) modules_.push_back(x);
-        done(source.empty() ? "Couldn’t make the TwinDesk microphone (pactl load-module)" : "");
+        source.empty() ? done("Couldn’t make the TwinDesk microphone (pactl load-module)") : there();
       };
       if (!ok || sink.empty()) return made("");
       on_.pactl({"load-module", "module-remap-source", "master=" + SINK + ".monitor", "source_name=twindesk_mic_source", "source_properties=device.description=TwinDesk-Microphone"}, [made, alive](bool ok, const std::string &s) { if (*alive) made(ok ? s : ""); });

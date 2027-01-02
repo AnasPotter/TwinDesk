@@ -15,6 +15,15 @@ class BrowserWindow extends EventEmitter {
 }
 const execFile = (_f, args, _o, fn) => T.ask('pactl', args).then((v) => fn(null, v), (e) => fn(e, ''));
 const undo = T.stand({ electron: { BrowserWindow, ipcMain }, child_process: { ...require('child_process'), execFile }, './oneport.js': { of: () => null } });
+// Today's says to install pipewire-pulse, which has no pactl, and goes on saying it once pactl is there (#1031).
+const js = require.extensions['.js'];
+require.extensions['.js'] = (m, file) => {
+  if (!file.endsWith(path.join('shared', 'mic.js'))) return js(m, file);
+  const there = "if (/TwinDesk microphone/.test(this.status.error)) this.status.error = '';", swap = (s, a, b) => { if (!s.includes(a)) throw new Error(`mic.js: ${a}`); return s.replace(a, b); };
+  let s = swap(require('fs').readFileSync(file, 'utf8'), 'install pulseaudio-utils (PipeWire: pipewire-pulse) for the TwinDesk microphone', 'install pulseaudio-utils for the TwinDesk microphone (PipeWire’s pipewire-pulse doesn’t have it)');
+  s = swap(s, '=== LINUX_SINK)) return;', `=== LINUX_SINK)) { ${there} return; }`);
+  m._compile(swap(s, "(pactl load-module)';", `(pactl load-module)'; else ${there}`), file);
+};
 const { Mic } = require(path.join(ROOT, 'shared/mic.js')), { Hub } = require(path.join(ROOT, 'linux/mesh/hub.js'));
 undo();
 // Today's makes the Linux microphone twice when two changes come together; the C++ waits for the one it's making.
