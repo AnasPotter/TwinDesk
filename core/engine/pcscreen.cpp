@@ -69,6 +69,11 @@ void PcScreen::policy(const Json &m) {
   const bool same = width == mac_.width && height == mac_.height;
   mac_.accept = m["accept"].yes(), mac_.told = true, mac_.multi = m["multi"].yes();
   mac_.width = width, mac_.height = height;
+  mac_.all = m["all"].yes();
+  if (const bool light = m["light"].yes(); light != mac_.light) {
+    mac_.light = light;
+    if (sending_ && on_.light) on_.light(sending_->session, light);
+  }
   if (mode_ == "extend" && on_.config().extendSize == "mac" && !same) sizeExtend();
   else apply();
 }
@@ -294,6 +299,31 @@ void PcScreen::target(std::function<void(std::optional<ScreenDisplay>)> fn) {
   fn({});
 }
 
+PcScreen::Config PcScreen::config() const {
+  Config c = on_.config();
+  if (part_) c.sound = false;
+  return c;
+}
+
+std::string PcScreen::mirrored() const {
+  const auto all = on_.displays();
+  const std::string want = monitorId_.empty() ? on_.config().monitor : monitorId_;
+  for (const auto &d : all) if (d.id == want) return d.id;
+  for (const auto &d : all) if (d.primary) return d.id;
+  return "";
+}
+
+// Where the screen it shows is on our desktop, for a viewer that lays several out as they stand here.
+Json PcScreen::display() const {
+  const std::string id = mirrored();
+  for (const auto &d : on_.displays()) {
+    if (d.id != id) continue;
+    const ScreenRect r = screenRect(d, wayland_);
+    return Json{{"id", d.id}, {"x", r.x}, {"y", r.y}, {"w", r.w}, {"h", r.h}, {"primary", d.primary}};
+  }
+  return {};
+}
+
 // After welcome, a policy, a settings or display change. One at a time; asked meanwhile: once more after.
 void PcScreen::apply() {
   if (on_.windows && !wanted()) stopSend(on_.connected()); // at once, whatever is being asked
@@ -322,7 +352,7 @@ void PcScreen::applyOnce(Next done) {
       why(mode_ == "extend" ? "the virtual monitor isn’t among the displays (its position as the helper sees it didn’t match any)" : "no display to share");
       return stopSend(true), done();
     }
-    const Config cfg = on_.config();
+    const Config cfg = config();
     const ScreenRect rect = screenRect(*d, wayland_);
     // Wayland: rect is in logical pixels (right for input), so a scaled screen (1920 × 1080 at 1.6×
     // is 1200 × 675) was captured below its real size. The stream is in physical pixels (#421).
@@ -354,7 +384,7 @@ void PcScreen::applyOnce(Next done) {
         }
         stopSend(true);
         const double mbps = on_.config().mbps; // Share screen › Quality, for phones too
-        const int session = on_.start({src->id, audio, rect, width, height, wayland_ ? 0 : rect.w, wayland_ ? 0 : rect.h, fps, mbps, steady}); // its size: a viewer shapes its window to it (#255)
+        const int session = on_.start({src->id, audio, rect, width, height, wayland_ ? 0 : rect.w, wayland_ ? 0 : rect.h, fps, mbps, steady, mac_.light}); // its size: a viewer shapes its window to it (#255)
         live_ = false;
         sending_ = Sending{session, d.id, rect, key, !audio.empty(), pickKey, reused};
         stats_ = Json();
@@ -362,7 +392,7 @@ void PcScreen::applyOnce(Next done) {
         status_.width = rect.w, status_.height = rect.h;
         done();
       };
-      if (on_.config().sound) on_.sound(safe(start));
+      if (config().sound) on_.sound(safe(start));
       else start("", "");
     };
     if (reused) have(was->second);
@@ -418,6 +448,7 @@ void PcScreen::sendState() {
   Json m{{"t", "screen.state"}, {"on", mode_ != "off"}, {"mode", mode_}, {"remote", cfg.remote}, {"input", cfg.input && on_.inputAllowed()}, {"modes", list}};
   if (on_.touch) m.set("touch", true);
   if (!place_.empty() && mode_ != "off") m.set("place", place_);
+  if ((part_ || mac_.all) && mode_ == "mirror") if (const Json d = display()) m.set("display", d);
   if (on_.state) on_.state(m);
   const std::string key = m.text();
   if (key == stateKey_) return;

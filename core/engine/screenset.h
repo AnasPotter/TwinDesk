@@ -25,6 +25,7 @@ public:
   virtual void setMode(std::string mode) = 0;
   virtual void sendState() = 0;
   virtual void fail(const std::string &error) = 0;
+  virtual void part(bool) {} // one of all our monitors on one viewer (screenall.h)
 };
 
 class ScreenSet {

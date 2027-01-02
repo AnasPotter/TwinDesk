@@ -2,7 +2,7 @@
 // The program the engine starts for a screen (engine/screens.cpp), so that capture, codecs and the window are only in
 // memory while they're used. It says and is told one JSON object a line; it ends when its stdin does.
 //   tdscreen monitors   {"monitors":[…]} and ends
-//   tdscreen share      told {op:'share', session, key, display|x,y,w,h, width, height, fps, mbps, h265, strict, audioLabel?} and {op:'peer', ip, port};
+//   tdscreen share      told {op:'share', session, key, display|x,y,w,h, width, height, fps, mbps, h265, strict, light?, audioLabel?}, {op:'peer', ip, port} and {op:'light', on};
 //                       says ready (its port), live, stats, and failed {why: 'capture'|'line'}
 //   tdscreen view       a window; told {op:'join', session, key, ip, port}, leave, title, front, audio {on, volume}, input {on}; says ready,
 //                       showing, stats, window, focus {on}, failed, and in.* (the mouse and keys over it) while input is on
@@ -127,6 +127,7 @@ public:
     line_to_ = tds_;
     tds_here(tds_, here().c_str());
     To to(tds_);
+    to.light = &light_, light_.set(m["light"].yes()), pace();
     if (m["strict"].yes()) to.strict = true, tds_strict(tds_); // TwinDesk without Node.js
     share_ = Share::start(to, o);
     message(Json{{"t", "inset"}, {"inset", m["inset"]}});
@@ -145,6 +146,7 @@ public:
   void message(const Json &m) override {
     if (over_) return;
     if (m["op"].is("peer") && !tds_peer(tds_, m["ip"].c(), uint16_t(m["port"].i()))) fail("line", "not an address");
+    if (m["op"].is("light")) light_.set(m["on"].yes()), pace();
     const auto side = [&](size_t k) { return std::clamp(m["inset"].at(k).i(), 0, 16384); };
     if (cut_ && m["t"].is("inset")) share_->inset(side(0), side(1), side(2), side(3));
   }
@@ -176,10 +178,15 @@ private:
       auto *own = static_cast<TdsSending *>(c);
       tds *t = own->line_to_;
       if (!t || !Json::parse(std::string(reinterpret_cast<const char *>(d), n), x)) return;
-      if (x["t"].is("pace")) tds_fps(t, x["fps"].num());
+      if (x["t"].is("pace")) own->asked_ = x["fps"].num(), own->pace();
       if (x["t"].is("colors")) own->full_ = true; // tick() passes it on
     };
     return cb;
+  }
+  // No more pictures a second than its decoder manages, or than a screen needs whose edge shows.
+  void pace() {
+    const double most = asked_;
+    if (tds *t = line_to_) tds_fps(t, !light_.on ? most : most >= 1 ? std::min(most, double(Light::kFps)) : Light::kFps);
   }
   void tell(Json m) {
     if (session_) m.set("session", session_);
@@ -192,6 +199,8 @@ private:
   const Say say_;
   const Json session_;
   tds *tds_ = nullptr;
+  Light light_;
+  std::atomic<double> asked_{0};
   std::atomic<tds *> line_to_{nullptr}; // the same, for its own thread
   std::unique_ptr<Share> share_;
   std::unique_ptr<ScreenSoundOut> sound_;

@@ -75,7 +75,7 @@ import kotlinx.coroutines.delay
 
 class ViewerActivity : ComponentActivity() {
     private var host: WebHost? = null
-    private var picture: TdPicture? = null
+    private var picture: TdPictures? = null
     private var started by mutableStateOf(false)
     private var attached = false
     private var viewport: Pair<Int, Int>? = null
@@ -101,14 +101,19 @@ class ViewerActivity : ComponentActivity() {
                 core.screen.videoMetrics(it, data.optInt("generation"), data.optInt("session"), data.optInt("w"), data.optInt("h"),
                     data.optInt("fps", -1), data.optInt("kbps", -1), data.optLong("dropped", -1))
             }
-            if (ev == "sound" && data != null) picture?.sound = data.optBoolean("on")
-            if (ev == "place" && data != null) picture?.place(data.optDouble("x"), data.optDouble("y"), data.optDouble("zoom", 1.0))
+            if (ev == "sound" && data != null) picture?.first?.sound = data.optBoolean("on")
+            if (ev == "place" && data != null) picture?.of(data.optInt("ch"))?.place(data.optDouble("x"), data.optDouble("y"), data.optDouble("zoom", 1.0))
+            if (ev == "pane" && data != null) picture?.pane(data.optInt("ch"), data.optDouble("x"), data.optDouble("y"), data.optDouble("w"), data.optDouble("h"),
+                data.optDouble("s", 1.0), data.optDouble("o", 1.0), data.optBoolean("slide"))
+            if (ev.startsWith("light:")) core.screen.setLight(ev.substring(6))
+            if (ev.startsWith("view:")) core.screen.setView(ev.substring(5))
             if (ev == "playing" && data != null) core.screen.playing(data.optInt("w"), data.optInt("h"))
         }
+        core.screen.setLight("") // a new page: it says which screens only peek in
         host = h
         if (TdNative.there) {
             h.view.setBackgroundColor(android.graphics.Color.TRANSPARENT) // the page is black itself until a picture is under it
-            picture = TdPicture(this) { h.post(it) }.also { core.screen.picture = it }
+            picture = TdPictures(this) { h.post(it) }.also { core.screen.pictures = it }
         }
         h.view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
@@ -164,8 +169,9 @@ class ViewerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         picture?.let { p ->
-            p.leave()
-            Core.get(this).screen.let { if (it.picture === p) it.picture = null }
+            p.leaveMore()
+            p.first.leave()
+            Core.get(this).screen.let { if (it.pictures === p) it.pictures = null }
         }
         picture = null
         host?.destroy()
@@ -176,7 +182,7 @@ class ViewerActivity : ComponentActivity() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @androidx.compose.runtime.Composable
-private fun Viewer(core: Core, host: WebHost, picture: TdPicture?, started: Boolean, rail: MirrorRail, close: () -> Unit) {
+private fun Viewer(core: Core, host: WebHost, picture: TdPictures?, started: Boolean, rail: MirrorRail, close: () -> Unit) {
     val v by core.version.collectAsState()
     @Suppress("UNUSED_EXPRESSION") v
     var bar by remember { mutableStateOf(true) }
@@ -269,7 +275,7 @@ private fun Viewer(core: Core, host: WebHost, picture: TdPicture?, started: Bool
         )
         // What the picture is now, while it's asked for. In a corner: touches go through it to the picture.
         if (statsOn && s.viewing && s.videoPlaying && s.sharing) s.doctorSummary?.let {
-            Text(listOfNotNull(if (picture?.on == true) "TdStream" else "WebRTC", it, core.link.rttMs?.let { ms -> "$ms ms" }).joinToString(" · "),
+            Text(listOfNotNull(if (picture?.first?.on == true) "TdStream" else "WebRTC", it, core.link.rttMs?.let { ms -> "$ms ms" }).joinToString(" · "),
                 color = Color(0xFFB9BDC6), fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xB3202124)).padding(horizontal = 8.dp, vertical = 4.dp))
         }

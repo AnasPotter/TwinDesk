@@ -68,7 +68,7 @@ for %%f in (macapps) do set list=!list! test\%%f.cpp
 for %%f in (rzsolo) do set list=!list! test\%%f.cpp
 for %%f in (mediapos) do set list=!list! test\%%f.cpp
 for %%f in (plays) do set list=!list! test\%%f.cpp
-for %%f in (screenset) do set list=!list! test\%%f.cpp
+for %%f in (screenset screenall) do set list=!list! test\%%f.cpp
 for %%f in (screenlook) do set list=!list! test\%%f.cpp
 for %%f in (vddwin) do set list=!list! test\%%f.cpp
 for %%f in (small) do set list=!list! test\%%f.cpp
@@ -103,7 +103,7 @@ for %%p in (mediapos:mediapos) do for /f "tokens=1,2 delims=:" %%a in ("%%p") do
 for %%p in (plays:plays) do for /f "tokens=1,2 delims=:" %%a in ("%%p") do (
   link /nologo /MANIFEST:NO /OUT:out\%%b-test.exe out\t\%%a.obj out\t\binmode.obj out\engine.res out\engine.lib %libs% || exit /b 1
 )
-for %%p in (screenset:screenset) do for /f "tokens=1,2 delims=:" %%a in ("%%p") do (
+for %%p in (screenset:screenset screenall:screenall) do for /f "tokens=1,2 delims=:" %%a in ("%%p") do (
   link /nologo /MANIFEST:NO /OUT:out\%%b-test.exe out\t\%%a.obj out\t\binmode.obj out\engine.res out\engine.lib %libs% || exit /b 1
 )
 for %%p in (screenlook:screenlook) do for /f "tokens=1,2 delims=:" %%a in ("%%p") do (

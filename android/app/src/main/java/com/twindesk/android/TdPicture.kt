@@ -6,6 +6,8 @@
 package com.twindesk.android
 
 import android.content.Context
+import android.graphics.Outline
+import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -14,6 +16,10 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import org.json.JSONObject
 import kotlin.math.min
@@ -50,13 +56,18 @@ object TdNative {
 }
 
 // Everything here is on the main thread.
-class TdPicture(ctx: Context, private val post: (JSONObject) -> Unit) {
+// The computer's other monitors (ch 1 to 3, TdPictures below) have one each, that says its ch.
+class TdPicture(private val ctx: Context, private val ch: Int = 0, private val tell: (JSONObject) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
-    private val picture = SurfaceView(ctx)
+    private val post = { m: JSONObject -> tell(if (ch > 0) m.put("ch", ch) else m) }
+    // By itself the picture is a Surface of its own, the shortest way to the glass. Beside others it's a part of this window
+    // instead: only that is clipped to its pane, has round corners and is dimmed.
+    private var picture: View = surface()
+    private var drawn: Surface? = null // the one in the window
     val view: FrameLayout = object : FrameLayout(ctx) {
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); post { fit() } }
     }.apply {
-        setBackgroundColor(android.graphics.Color.BLACK)
+        if (ch == 0) setBackgroundColor(android.graphics.Color.BLACK)
         addView(picture, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
     }
     @Volatile private var handle = 0L
@@ -77,12 +88,53 @@ class TdPicture(ctx: Context, private val post: (JSONObject) -> Unit) {
         set(on) { field = on; if (handle != 0L) TdNative.sound(handle, on) }
     private val tick = Runnable { look() }
 
-    init {
-        picture.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) { quick(holder.surface); if (handle != 0L) TdNative.surface(handle, holder.surface) }
+    private fun surface() = SurfaceView(ctx).also { v ->
+        v.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) { quick(holder.surface); if (handle != 0L && v === picture) TdNative.surface(handle, holder.surface) }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-            override fun surfaceDestroyed(holder: SurfaceHolder) { if (handle != 0L) TdNative.surface(handle, null) }
+            override fun surfaceDestroyed(holder: SurfaceHolder) { if (handle != 0L && v === picture) TdNative.surface(handle, null) }
         })
+    }
+
+    private fun texture() = TextureView(ctx).also { v ->
+        round(v)
+        v.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(t: SurfaceTexture, width: Int, height: Int) {
+                if (v !== picture) return
+                drawn = Surface(t).also { quick(it); if (handle != 0L) TdNative.surface(handle, it) }
+            }
+            override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+                if (v === picture) letGo()
+                return true
+            }
+            override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+        }
+    }
+
+    private fun letGo() {
+        if (handle != 0L) TdNative.surface(handle, null) // no decoder draws on it any more once this returns
+        drawn?.release()
+        drawn = null
+    }
+
+    private fun round(v: View) {
+        v.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(o: View, outline: Outline) { outline.setRoundRect(0, 0, o.width, o.height, 14 * o.resources.displayMetrics.density) } // viewer.css .td-pane
+        }
+        v.clipToOutline = true
+    }
+
+    // Beside others, or by itself again.
+    fun among(on: Boolean) {
+        if (on == (picture is TextureView)) return
+        val was = picture
+        letGo()
+        picture = if (on) texture() else surface()
+        view.addView(picture, 0, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
+        view.removeView(was)
+        if (on) round(view) else { view.clipToOutline = false; view.outlineProvider = null }
+        fit()
     }
 
     // The display's highest refresh rate while a screen is on it: each picture waits less for its turn, also at 60 a second.
@@ -102,7 +154,7 @@ class TdPicture(ctx: Context, private val post: (JSONObject) -> Unit) {
         since = SystemClock.elapsedRealtime()
         up = false
         w = 0; h = 0; statsAt = 0
-        picture.holder.surface?.takeIf { it.isValid }?.let { TdNative.surface(handle, it) }
+        ((picture as? SurfaceView)?.holder?.surface ?: drawn)?.takeIf { it.isValid }?.let { TdNative.surface(handle, it) }
         main.post(tick)
         return TdNative.port(handle)
     }
@@ -166,8 +218,72 @@ class TdPicture(ctx: Context, private val post: (JSONObject) -> Unit) {
         picture.layoutParams = p
     }
 
+    fun gone() { leave(); letGo() } // for good
+
     companion object {
         fun key(hex: String): ByteArray? =
             if (hex.length != 64 || hex.any { it !in "0123456789abcdef" }) null else ByteArray(32) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
+}
+
+// The computer's screens under the page: the one it shares, and while the page shows several, each other one in its pane. The page
+// lays the panes out and says where they are; here they go the same way at the same time (viewer.js writePane).
+class TdPictures(private val ctx: Context, private val post: (JSONObject) -> Unit) {
+    private class Pane(val w: Int, val h: Int, val x: Float, val y: Float, val scale: Float, val dim: Float)
+    val first = TdPicture(ctx, 0, post)
+    private val more = HashMap<Int, TdPicture>()
+    private val panes = HashMap<Int, Pane>()
+    val view = FrameLayout(ctx).apply {
+        setBackgroundColor(android.graphics.Color.BLACK)
+        addView(first.view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    fun of(ch: Int): TdPicture? = if (ch == 0) first else more[ch]
+
+    fun made(ch: Int): TdPicture = if (ch == 0) first else more.getOrPut(ch) {
+        TdPicture(ctx, ch, post).also {
+            it.among(true)
+            view.addView(it.view, FrameLayout.LayoutParams(0, 0))
+            panes[ch]?.let { p -> put(it, p, false) }
+        }
+    }
+
+    // Where the page has screen ch now, in the screen's pixels. w 0: no pane any more.
+    fun pane(ch: Int, x: Double, y: Double, w: Double, h: Double, scale: Double, dim: Double, slide: Boolean) {
+        if (w < 1 || h < 1) {
+            panes.remove(ch)
+            if (ch > 0) { if (more[ch]?.on == false) leave(ch); return } // one that's on is new, its pane is still to come
+            first.view.animate().cancel()
+            first.view.apply { translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f; alpha = 1f }
+            first.view.layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            return first.among(false)
+        }
+        val p = Pane(w.roundToInt(), h.roundToInt(), x.toFloat(), y.toFloat(), scale.toFloat(), dim.toFloat())
+        panes[ch] = p
+        put(of(ch) ?: return, p, slide)
+    }
+
+    private fun put(it: TdPicture, p: Pane, slide: Boolean) {
+        it.among(true)
+        val v = it.view
+        val l = v.layoutParams
+        if (l.width != p.w || l.height != p.h) v.layoutParams = FrameLayout.LayoutParams(p.w, p.h)
+        v.pivotX = p.w / 2f
+        v.pivotY = p.h / 2f
+        v.animate().cancel()
+        if (slide) v.animate().translationX(p.x).translationY(p.y).scaleX(p.scale).scaleY(p.scale).alpha(p.dim).setDuration(460).setInterpolator(SLIDE)
+        else v.apply { translationX = p.x; translationY = p.y; scaleX = p.scale; scaleY = p.scale; alpha = p.dim }
+    }
+
+    fun leave(ch: Int) {
+        if (ch == 0) return first.leave()
+        val it = more.remove(ch) ?: return
+        it.view.animate().cancel()
+        it.gone()
+        view.removeView(it.view)
+    }
+
+    fun leaveMore() { for (ch in more.keys.toList()) leave(ch) }
+
+    private companion object { val SLIDE = PathInterpolator(0.2f, 1.04f, 0.3f, 1f) } // viewer.js SLIDE
 }

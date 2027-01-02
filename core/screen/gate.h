@@ -2,6 +2,8 @@
 // Between an encoder and what carries its pictures: when to encode, how large, and when it has to be a key frame.
 #pragma once
 #include "tdstream.h"
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -16,10 +18,20 @@ public:
   virtual uint32_t push(uint64_t captureUs, bool key, const uint8_t *data, size_t len) = 0;
   virtual bool asks() = 0; // a key frame is wanted now, also of a screen that stands still
 };
+// Only the edge of this screen shows there now (screen.policy light): few pictures, and small ones, in the same session.
+struct Light {
+  static constexpr int kFps = 15;
+  static constexpr size_t kBytes = 2000000 / 8 / kFps; // 2 Mbps
+  void set(bool v) {
+    if (on.exchange(v) && !v) over = true;
+  }
+  std::atomic<bool> on{false}, over{false}; // over: just now, so the last picture may be a poor one
+};
 struct To { // where a Share's pictures go
   tds *s = nullptr;
   Way *w = nullptr;
   bool strict = false; // as tds_strict
+  Light *light = nullptr;
   To(tds *x) : s(x) {}
   To(Way *x) : w(x) {}
 };
@@ -30,6 +42,7 @@ public:
 
   bool asked() const { return to_.w; } // can it ask at all? TdStream keeps what it needs itself
   bool asks() const { return to_.w && to_.w->asks(); }
+  bool cleared() { return to_.light && to_.light->over.exchange(false); } // it may be large again: also a screen that stands still
 
   // Room for a picture now? key: it has to be a key frame (the first, or the viewer lost its way). After a
   // yes comes push, or failed.
@@ -37,6 +50,7 @@ public:
     std::lock_guard<std::mutex> l(m_);
     uint32_t refs = 0;
     if (to_.w ? !to_.w->next(bytes, refs) : !tds_next(to_.s, &bytes, &refs)) return false;
+    if (to_.light && to_.light->on) bytes = std::min(bytes, Light::kBytes);
     // While the key frame asked for is still in the encoder, the next pictures are drawn on it anyway.
     key = !coming_ && (!last_ || refs != last_);
     if (key) coming_ = true, others_ = 0;

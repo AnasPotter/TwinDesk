@@ -1,14 +1,15 @@
 /* TwinDesk — Copyright (C) 2026 inukaasith. GPL-3.0, see LICENSE. */
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; }
 #video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-/* The picture is the app's own, under the page (viewer.js under). */
+/* The picture is the app's own, under the page (viewer.js unders). */
 html.under, .under body { background: transparent; }
-.under #video { visibility: hidden; }
+#video.under { visibility: hidden; }
 /* Local trackpad feedback stays distinct from the pointer in the video. */
 #pointer-cue {
   position: fixed;
   left: -9px;
   top: -9px;
+  z-index: 3;
   width: 18px;
   height: 18px;
   box-sizing: border-box;
@@ -17,7 +18,7 @@ html.under, .under body { background: transparent; }
   box-shadow: 0 0 0 1px rgba(0, 0, 0, .75), inset 0 0 0 1px rgba(0, 0, 0, .55);
   pointer-events: none;
 }
-#overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; color: #9a9fa8; font: 17px/1.45 system-ui, sans-serif; pointer-events: none; }
+#overlay { position: fixed; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; color: #9a9fa8; font: 17px/1.45 system-ui, sans-serif; pointer-events: none; }
 #overlay.hidden { display: none; }
 /* What will carry the picture, while there is none (viewer.js setOverlay). */
 #by { position: fixed; bottom: calc(28px + env(safe-area-inset-bottom)); left: 0; right: 0; color: #fff; opacity: .6; text-align: center; font-family: system-ui, sans-serif; pointer-events: none; }
@@ -26,6 +27,35 @@ html.under, .under body { background: transparent; }
 #by small{display:block;font-size:10.5px;line-height:1.2;margin-bottom:3px;opacity:.8}
 #by b{display:flex;align-items:center;justify-content:center;gap:7px;direction:ltr;font-size:23px;line-height:1.2;font-weight:700;letter-spacing:-.03em}
 #by svg{width:24px;height:24px}
+/* The computer's other monitors (shared/screen-ch.js): each <video> sits in a pane that viewer.js
+   places with a transform only, so a slide runs on the GPU. A pane clips a zoomed picture. */
+.td-pane {
+  position: fixed; left: 0; top: 0; z-index: 0; overflow: hidden; border-radius: 14px;
+  will-change: transform, opacity; backface-visibility: hidden;
+}
+.td-pane video { inset: auto; border-radius: 14px; background: #0b0c0e; }
+.td-pane video.under, .td-pane #video.under { visibility: visible; background: transparent; } /* still there for the line around the one in use */
+/* All screens at once: which one the pointer is on. */
+.td-both .td-pane.td-on video { box-shadow: inset 0 0 0 2px rgba(120, 180, 255, .9); outline: 2px solid rgba(120, 180, 255, .9); outline-offset: -2px; }
+#td-screens {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  display: flex; direction: ltr; padding: 4px; border-radius: 999px; background: rgba(24, 26, 30, .82);
+  z-index: 6; font: 13px/1 system-ui, sans-serif; touch-action: manipulation;
+}
+#td-screens.td-small { padding: 0; }
+.td-scr-btn {
+  appearance: none; -webkit-appearance: none; border: 0; background: transparent; color: #e8eaee;
+  min-width: 36px; height: 40px; padding: 0 12px; border-radius: 999px; font: inherit; cursor: pointer;
+  touch-action: manipulation;
+}
+.td-scr-btn + .td-scr-btn { margin-left: 4px; }
+.td-scr-btn:active { background: rgba(255, 255, 255, .22); }
+.td-scr-tag {
+  position: fixed; z-index: 5; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center; border-radius: 7px;
+  background: rgba(24, 26, 30, .72); color: #fff; font: 12px/1 system-ui, sans-serif; pointer-events: none;
+}
+.td-scr-tag.on { background: rgba(120, 180, 255, .92); color: #08111f; font-weight: 700; }
 /* The soft keyboard types into this (off screen); what is typed goes to the Mac as keys. */
 #kbd { position: fixed; left: -1000px; top: 0; width: 10px; height: 10px; opacity: 0; }
 /* The keys a phone's keyboard lacks (the top bar's Keys), over the soft keyboard. Slides sideways. */

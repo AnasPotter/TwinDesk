@@ -30,7 +30,9 @@ struct RoleSwap { // one for each session and direction: newRoleSwapState()
       Json rest{};
       for (const auto &x : m.map()) if (x.first != "kind") rest.set(x.first, x.second);
       rest.set("t", to);
-      return {Json{{"t", "stream.info"}, {"name", name}, {"width", whole(m["width"])}, {"height", whole(m["height"])}, {"audio", m["kind"].is("screen+audio")}}, rest};
+      Json info{{"t", "stream.info"}, {"name", name}, {"width", whole(m["width"])}, {"height", whole(m["height"])}, {"audio", m["kind"].is("screen+audio")}};
+      if (m["ch"]) info.set("ch", m["ch"]); // of an extra stream (shared/screen-ch.js)
+      return {info, rest};
     }
     return {with(m, "t", to)};
   }

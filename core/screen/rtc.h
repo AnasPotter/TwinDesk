@@ -63,6 +63,8 @@ private:
   std::atomic<int> rate_, given_ms_{0}, coming_{0};
   std::atomic<int64_t> givenAt_{0};
   std::atomic<uint64_t> encoded_{0};
+  Light light_;
+  std::atomic<int64_t> nextAt_{0}; // while it's light: when the next picture may go
   uint32_t id_ = 0;
   int w_, h_, ticks_ = 0;
   struct { uint64_t bytes = 0, encoded = 0, at = 0; } last_;

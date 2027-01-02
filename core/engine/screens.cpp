@@ -211,6 +211,10 @@ PcScreen::Hooks Screens::pcScreenHooks() {
   };
   h.start = [this](const PcScreen::Start &o) { return start(o); };
   h.stop = [this](int s, bool tell) { stop(s, tell); };
+  h.light = [this](int s, bool on) {
+    if (sender_.live(s)) toWin(Json{{"t", "light"}, {"session", s}, {"on", on}});
+    else if (sharer_ && s == sending_) sharer_->say({{"op", "light"}, {"on", on}});
+  };
   // No virtual monitor yet: Extend is Mirror.
   h.virtualState = [] { return PcScreen::Virtual{false, true, "", false, {}}; };
   h.addMode = [](int, int) { return false; };
@@ -239,6 +243,7 @@ int Screens::start(const PcScreen::Start &o) {
     rect_ = o.rect;
     Json opts{{"sourceId", o.sourceId}, {"width", o.width}, {"height", o.height}, {"detailSource", o.detailWidth > 0 ? Json{{"width", o.detailWidth}, {"height", o.detailHeight}} : Json()},
       {"mbps", o.mbps}, {"fps", o.fps}, {"steady", o.steady}, {"audio", false}, {"audioLabel", o.audioLabel}, {"capture", on_.config().capture}, {"offer", Json{{"kind", "screen"}, {"width", o.width}, {"height", o.height}}}};
+    if (o.light) opts.set("light", true);
     sending_ = 0;
     return sender_.start(opts);
   }
@@ -256,6 +261,7 @@ int Screens::start(const PcScreen::Start &o) {
     });
   Json m{{"op", "share"}, {"key", key}, {"width", o.width}, {"height", o.height}, {"fps", o.fps}, {"mbps", o.mbps}, {"h265", screencodec::mode(on_.config().codec) != "h264"}, {"capture", on_.config().capture}, {"strict", true},
     {"x", o.rect.x}, {"y", o.rect.y}, {"w", o.rect.w}, {"h", o.rect.h}};
+  if (o.light) m.set("light", true);
   if (audio) m.set("audioLabel", o.audioLabel), m.set("soundKbps", on_.config().soundKbps);
   if (!on_.config().colors.empty()) m.set("colors", on_.config().colors);
   source(m, o.sourceId);

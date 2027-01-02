@@ -651,6 +651,7 @@ private:
         }
         waiting = true;
       }
+      if (gate_.cleared()) settle.moved(clockUs());
       if (!waiting && opened && settle.due(clockUs())) waiting = again = true;
       if (!waiting) continue;
       size_t bytes = 0;

@@ -20,6 +20,54 @@
   <br><sub><a href="docs/benchmarks.md">How every number was measured</a>, and how to run it yourself</sub>
 </p>
 
+> ### This fork: every PC monitor on your phone at once
+>
+> Based on upstream TwinDesk 4.0.2. On a Windows PC with two or more monitors, the Android phone viewer
+> now shows **all real monitors** in a focus view — one screen large, the next peeking from the edge —
+> with an **All** button that shows every screen at once:
+>
+> - **Focus view (default):** the screen the pointer is on is large, and the next monitor peeks in from
+>   the edge, about 10% of the phone's length (5% or 15% with **Edge size** on the Screen page; right/left edge in landscape, bottom/top edge in portrait),
+>   dimmed and slightly smaller.
+> - **Switch screens:** tap the peeking edge, or drag it, and that screen slides in as the large one; the
+>   old one becomes the peeking edge. The drag follows the finger and a flick finishes it.
+> - **Touchpad:** pushing the pointer past the edge of the large screen toward the other monitor slides
+>   the view there too (a small push is needed, so it doesn't flip by accident).
+> - **All (`All | 1 | 2 …`):** a small **All** button sits on the peeking edge and shows every screen at
+>   once (stacked in portrait, side by side in landscape). There, buttons `1` / `2` … go back to the focus
+>   view on that screen. The old "one screen alone, full screen" view is gone.
+> - **One pointer across all screens:** in Touchpad mode the mouse is one pointer over the whole desktop.
+>   Slide your finger and it crosses from one monitor to the next at the edge where the PC's displays meet
+>   (there is no need to pick a pane first); tap clicks where the pointer is. Direct touch drives the pane
+>   under the finger, and the keyboard goes to the current screen.
+> - **Drag windows across:** tap, then touch again at once and slide: that holds the mouse button, and the drag
+>   goes on to the next monitor with the pointer. (Zoomed in, holding and then sliding drags too.)
+> - **Smart quality:** a screen that only peeks in is sent at 2 Mbps and 15 frames a second at most; it is at full
+>   quality again as soon as you touch its edge or it becomes the large one. Needs this fork on the PC too.
+> - **Mobile data:** only the main screen while the phone is on mobile data, every screen again on Wi-Fi
+>   (**One screen on mobile data** on the Screen page turns this off).
+> - **It opens as you left it:** in the focus view or in All.
+> - **All screens switch:** the phone's Screen page can turn this off to get one screen only, for less data. Quality, resolution,
+>   frame rate and encoder set on the PC apply to every screen; the bitrate is per screen.
+> - **Pinch to zoom:** two fingers zoom the screen under them (each screen keeps its own zoom and pan),
+>   three fingers pan the zoomed view, and two fingers scroll the screen under them. Works in both views.
+> - **Mirror / Extend still work:** Extend shows the single virtual monitor, Mirror brings all real
+>   monitors back. Extra streams carry no sound (sound stays on the main stream).
+> - **How it works:** the phone viewer sends `screen.policy` with `multi: true, all: true`. The Windows PC
+>   keeps the main monitor on stream 0 and puts every other real monitor on its own extra stream
+>   (`ch 1…3`, so up to 4 monitors). Each stream is a TdStream of its own (WebRTC where
+>   TdStream can't get through, for that screen only) and input is tagged with
+>   its `ch` (see [`core/engine/screenall.h`](core/engine/screenall.h), [`core/engine/screenset.h`](core/engine/screenset.h),
+>   [`TdPicture.kt`](android/app/src/main/java/com/twindesk/android/TdPicture.kt) and [`android/app/src/main/assets/web/viewer.js`](android/app/src/main/assets/web/viewer.js)).
+> - **Scope:** Windows standard app and Windows Multi-device are supported. Mac, Linux and iOS keep
+>   their existing single-stream behaviour (Mac already has its own display picker).
+> - **Build:** the Windows app as in [Build and run](#-build-and-run); Android APKs with
+>   `cd android && ./gradlew assembleStandardRelease assembleFullRelease` (standard and full).
+>   Locally built APKs are signed with the debug key: if you have the official TwinDesk app installed,
+>   uninstall it first, install the APK, then pair the phone with the PC again.
+> - **Tested:** the engine's tests (`core/engine/test/`), the shared tests (`shared/test/`) and the Android unit tests.
+>   On a real PC and phone so far only the version before this one (3.6.5) was tried.
+
 <p align="center">
   <a href="https://www.twindesk.org/download/#android"><img src=".github/assets/buttons/get-android.png" width="210" alt="Get it for Android"></a>
   <a href="https://www.twindesk.org/download/#tv"><img src=".github/assets/buttons/get-androidtv.png" width="210" alt="Get it for Android TV"></a>

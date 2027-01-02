@@ -74,7 +74,7 @@ UI.tab({
 
     const monitorRow = UI.row(t('Display'), '', [monitor], { literal: true });
     const extendRow = UI.row(t('Size'), t('Desktop pixels on the extra screen.'), [extendSize]);
-    const details = UI.details(['Status', 'Display', 'Picture', 'Speed', 'Round trip', 'Codec', 'Encoder', 'Frames dropped']);
+    const details = UI.details(['Status', 'Display', 'Picture', 'Speed', 'Round trip', 'Codec', 'Encoder', 'Frames dropped', 'Other screens']);
 
     const installBtn = UI.button(t('Install'), () => api.installVdd(), 'small primary');
     const removeBtn = UI.button(t('Remove'), () => api.removeVdd(), 'small');
@@ -91,7 +91,7 @@ UI.tab({
       missing,
       UI.groupedSections([
         { id: 'screens', title: t('Screens'), cards: [web && web.el, UI.card(t('Screen'), [UI.row(t('Mode'), '', [mode]), monitorRow, extendRow, customRow, scaleNote])] },
-        { id: 'quality', title: t('Quality'), cards: [UI.card(t('Quality'), [UI.row(t('Resolution'), t('Limits video height, preserving aspect ratio. Full size sends the original pixels.'), [streamSize]), UI.row(t('Quality'), '', [quality]), UI.row(t('Frame rate'), '', [frameRate]), paceRow, wayRow, codecRow, captureRow, soundQualityRow], { cls: 'keep-on' })] },
+        { id: 'quality', title: t('Quality'), cards: [UI.card(t('Quality'), [UI.row(t('Resolution'), t('Limits video height, preserving aspect ratio. Full size sends the original pixels.'), [streamSize]), UI.row(t('Quality'), t('For each screen shown.'), [quality]), UI.row(t('Frame rate'), '', [frameRate]), paceRow, wayRow, codecRow, captureRow, soundQualityRow], { cls: 'keep-on' })] },
         { id: 'sound', title: t('Sound and control'), cards: [UI.card(t('Sound and control'), [UI.row(t('Include sound'), '', [sound]), inputRow], { cls: 'keep-on' }), UI.card(t('Remote'), [remoteRow], { cls: 'keep-on' }), UI.padShortcut && UI.padShortcut()] },
         ...(tail ? [{ id: 'tailscale', title: t('Tailscale'), cards: tail.cards }] : []),
         { id: 'stats', title: t('Statistics'), cards: [UI.untitled(details)] },
@@ -110,7 +110,9 @@ UI.tab({
       mode.el.querySelectorAll('button').forEach((b, i) => { b.disabled = p.busy || (i === 1 && !v.installed); });
       monitor.options(p.monitors.map((m) => ({ value: m.id, label: UI.monitorLabel(m.label) })));
       monitor.set(p.monitor || (p.monitors.find((m) => /\(main\)$/.test(m.label)) || p.monitors[0] || { id: '' }).id);
+      const others = p.others || []; // a phone showing every monitor (core/engine/screenall.h)
       monitorRow.hidden = p.mode === 'extend';
+      monitorRow.setHint(p.monitors.length > 1 ? t('A phone that shows every screen gets this one first, with the sound.') : '');
       extendRow.hidden = p.mode !== 'extend';
       customRow.hidden = p.mode !== 'extend';
       scaleNote.hidden = p.mode !== 'extend';
@@ -145,6 +147,11 @@ UI.tab({
         Codec: st && st.codec ? st.codec.toUpperCase() : '',
         Encoder: st && st.encoder ? UI.codecImpl(st.encoder, st.hw) : '',
         'Frames dropped': st ? st.dropped || 0 : '',
+        'Other screens': others.map((o) => {
+          const m = p.monitors.find((x) => x.id === o.monitor);
+          const x = o.status === 'live' && o.stats;
+          return (m ? UI.monitorLabel(m.label) : o.monitor) + ': ' + (o.error ? t(o.error) : x ? `${x.width} × ${x.height}, ${x.fps} fps, ${x.mbps} Mbps` : t('Connecting…'));
+        }).join(' · '),
       });
 
       missing.hidden = !v.checked || v.installed;

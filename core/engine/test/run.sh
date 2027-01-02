@@ -167,6 +167,7 @@ $cc out/desktopinput.o out/program.o out/loop.o out/test-desktopinput.o -o out/d
 $cc out/peerapps.o out/test-peerapps.o -o out/peerapps-test -lcrypto
 $cc out/macapps.o out/test-macapps.o -o out/macapps-test -lcrypto
 $cc out/plays.o out/wakes.o out/places.o out/disk.o out/loop.o out/test-plays.o -o out/plays-test -lcrypto -pthread
+$cc test/screenall.cpp -o out/screenall-test && out/screenall-test
 $cc out/screenset.o out/layout.o out/layoutsync.o out/cliprules.o out/loop.o out/test-screenset.o -o out/screenset-test -lcrypto -pthread
 $cc out/screenlook.o out/words.o out/places.o out/disk.o out/loop.o out/test-screenlook.o -o out/screenlook-test -lcrypto -pthread
 $cc out/vddwin.o out/pcscreen.o out/loop.o out/test-vddwin.o -o out/vddwin-test -lcrypto -pthread

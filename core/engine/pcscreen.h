@@ -43,6 +43,7 @@ public:
     int fps = 60;
     double mbps = 20;
     bool steady = false;
+    bool light = false; // only its edge shows there now
   };
   struct Monitor { // the virtual one, as the desktop has it
     std::string name;
@@ -78,6 +79,7 @@ public:
     std::function<void(const std::string &)> popup, log;
     std::function<void()> needDriver;
     std::function<void(Json &)> state; // what else screen.state says: a Mac's desktops (appmacspaces.h)
+    std::function<void(int session, bool on)> light; // the viewer's word on that, in the same session
     std::function<bool()> extendFree; // multi-device: no other device is on Extend
   };
 
@@ -116,6 +118,9 @@ public:
   std::string placed() const override { return place_; }
   bool takesMore() const override { return mac_.multi && *mac_.multi; }
   bool watched() const override { return mac_.accept; }
+  void part(bool on) override { part_ = on; }
+  bool wantsAll() const { return mac_.accept && takesMore() && mac_.all && mode_ == "mirror" && on_.connected() && on_.transport() != "ble"; } // its viewer shows all our real monitors (screenall.h)
+  std::string mirrored() const; // the monitor Mirror shows
   std::pair<std::string, std::string> how() const override { return {status_.status, status_.error}; }
   int session() const { return sending_ ? sending_->session : 0; }
   Json view() const;
@@ -150,6 +155,8 @@ private:
   std::pair<int, int> streamSize(double w, double h) const;
   std::vector<std::string> modes() const;
   bool wanted() const;
+  Config config() const;
+  Json display() const;
   template <class F> auto safe(F f) { // nothing once we're gone
     return [alive = alive_, f = std::move(f)](auto &&...a) { if (*alive) f(std::forward<decltype(a)>(a)...); };
   }
@@ -163,12 +170,14 @@ private:
   struct {
     bool accept = false, told = false;
     std::optional<bool> multi;
+    bool all = false, light = false;
     int width = 0, height = 0;
   } mac_; // its screen.policy
   struct {
     std::string status = "off", error, name;
     double width = 0, height = 0;
   } status_;
+  bool part_ = false; // one of all our monitors on one viewer: the sound goes with the first
   std::optional<Sending> sending_;
   Json stats_;
   bool busy_ = false, live_ = false, applying_ = false, again_ = false, viewerStop_ = false, missLogged_ = false;

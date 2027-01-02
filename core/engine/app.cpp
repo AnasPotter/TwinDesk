@@ -89,6 +89,7 @@
 #include "remoteinput.h"
 #include "role.h"
 #include "screens.h"
+#include "screenall.h"
 #include "screenset.h"
 #include "vdd_linux.h"
 #include "vddwin.h"
@@ -1243,8 +1244,9 @@ private:
     s.viaRtc = [this] { return settings_["monitor"]["webrtc"].yes(); };
     s.field = [this](std::function<void(bool)> fn) { (field_ ? field_ : field_ = TextField::make(loop_))->ask(std::move(fn)); };
     s.log = [this](const std::string &x) { log(x); };
-    s.change = [this] {
+    s.change = [this, id, ch] {
       if (near_) near_->screens();
+      if (!ch) allScreens(id);
       push();
     };
     s.windowState = [this, id](int session, const std::string &status, const std::string &error) { if (pcApps_) pcApps_->windowState(id, session, status, error); };
@@ -1290,7 +1292,7 @@ private:
       if (several_) h.extendFree = [this, id] { return extendFree(id); };
     };
 #endif
-    x = std::make_unique<Screens>(loop_, screenProgram_, s, several_ ? Screens::Which{ch, device_["id"].s()} : Screens::Which{-1, ""});
+    x = std::make_unique<Screens>(loop_, screenProgram_, s, several_ ? Screens::Which{ch, device_["id"].s()} : Screens::Which{ch ? ch : -1, ""});
     return *x;
   }
   Screens *streamOf(const std::string &id, int ch) { // if it's there
@@ -1299,7 +1301,34 @@ private:
   }
   template <class F> void streams(const std::string &id, F fn) { // a device's, the main one first
     fn(screensOf(id));
-    if (several_) for (int ch = 1; ch <= ScreenSet::kMore; ch++) if (Screens *x = streamOf(id, ch)) fn(*x);
+    for (int ch = 1; ch <= ScreenSet::kMore; ch++) if (Screens *x = streamOf(several_ ? id : "", ch)) fn(*x);
+  }
+  // Every real monitor of this PC on one phone at once (screenall.h). A turn later: what asks is in the middle of its own.
+  void allScreens(const std::string &id) {
+#ifdef _WIN32
+    const std::string key = several_ ? id : "";
+    if (!allAsked_.insert(key).second) return;
+    loop_.post([this, key] {
+      allAsked_.erase(key);
+      Screens *const main = streamOf(key, 0);
+      if (!main) return;
+      const bool wants = main->pcScreen().wantsAll();
+      auto &all = all_[key];
+      if (!all && !wants) return;
+      if (!all) all = std::make_unique<ScreenAll>(ScreenAll::Hooks{[this, key](int ch) -> ScreenUnit & { return screensOf(key, ch).pcScreen(); },
+        [this, key](int ch) -> const ScreenUnit * { Screens *const x = streamOf(key, ch); return x ? &x->pcScreen() : nullptr; }});
+      // Not Extend's virtual monitor, nor the added ones.
+      std::set<std::string> real;
+      const Json monitors = main->pcScreen().monitors();
+      for (const Json &m : monitors.list()) real.insert(m["id"].s());
+      if (several_) for (const Json &v : settings_["pcScreen"]["virtuals"].list()) real.erase(virtualDisplay(v["slot"]));
+      std::vector<ScreenDisplay> there;
+      for (const ScreenDisplay &d : main->displays()) if (real.count(d.id)) there.push_back(d);
+      all->sync(wants, main->pcScreen().mirrored(), std::move(there));
+    });
+#else
+    (void)id;
+#endif
   }
 #ifdef __APPLE__
   bool pointerHome() const {
@@ -1394,6 +1423,10 @@ private:
   // More screens of one computer, each a window of its own: made when the first one starts and kept for the next time.
   void screenSaid(const std::string &id, const Json &m, const void *ws) {
     const bool state = m["t"].is("screen.state"), on = m["on"].yes();
+    if (!several_ && js::truthy(m["ch"])) { // of a phone that shows all our monitors
+      Screens *const x = m["ch"].is(m["ch"].i()) ? streamOf("", m["ch"].i()) : nullptr;
+      return x ? x->message(m, ws) : void();
+    }
     if (!several_ || !js::truthy(m["ch"])) {
       screensOf(id).message(m, ws);
       return several_ && state && on ? follow(id, m) : void();
@@ -4090,6 +4123,14 @@ private:
       p.set("vdd", vdd_->view());
 #endif
 #ifdef _WIN32
+      if (const auto all = all_.find(set_ ? set_->active() : ""); all != all_.end() && !all->second->mine().empty()) { // what else that phone is shown
+        Json l = Json::List{};
+        for (const auto &[ch, monitor] : all->second->mine()) {
+          const Json x = const_cast<App *>(this)->streamOf(all->first, ch)->view();
+          l.push(Json{{"ch", ch}, {"monitor", monitor}, {"status", x["share"]["status"]}, {"error", x["share"]["error"]}, {"stats", x["out"]}});
+        }
+        p.set("others", l);
+      }
       if (several_) {
         Json l = Json::List{};
         for (Json v : settings_["pcScreen"]["virtuals"].list()) v.set("displayId", virtualDisplay(v["slot"])), l.push(v);
@@ -5472,6 +5513,10 @@ private:
   [[maybe_unused]] bool vddLooked_ = false, quickWifi_ = false;
   std::string toldScreens_; // tellScreens()
   std::map<std::string, std::unique_ptr<Screens>> screens_; // by device; one at a time: ""
+#ifdef _WIN32
+  std::map<std::string, std::unique_ptr<ScreenAll>> all_; // the same
+  std::set<std::string> allAsked_;
+#endif
   std::unique_ptr<Board> board_;
   std::unique_ptr<ClipOne> clip_;
   std::unique_ptr<Clip> clipAll_; // several

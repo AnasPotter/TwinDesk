@@ -87,7 +87,10 @@ RtcSender::RtcSender(const Json &m, Say say, std::shared_ptr<Grab> grab)
       }
     }
   }
-  share_ = Share::start(this, o);
+  light_.set(m["light"].yes());
+  To to(this);
+  to.light = &light_;
+  share_ = Share::start(to, o);
   if (m["inset"].list().size() == 4) message(Json{{"t", "inset"}, {"inset", m["inset"]}});
 
   Json offer = m["offer"];
@@ -123,6 +126,8 @@ void RtcSender::message(const Json &m) {
   } else if (t.is("inset")) {
     const auto side = [&](size_t k) { return std::clamp(m["inset"].at(k).i(), 0, 16384); };
     if (cut_) share_->inset(side(0), side(1), side(2), side(3));
+  } else if (t.is("light")) {
+    light_.set(m["on"].yes());
   } else if (t.is("rtc.detail") && m["height"].kind() == Json::Number) {
     const double h = m["height"].num();
     if (h == 0) return w_ = width_, h_ = height_, share_->size(w_, h_);
@@ -160,6 +165,9 @@ void RtcSender::stats() {
 // leave yet isn't encoded.
 bool RtcSender::next(size_t &bytes, uint32_t &refs) {
   if (!live_ || coming_ || given_ms_ - (int64_t(clockUs()) - givenAt_) / 1000 > kFull) return false;
+  const int64_t now = int64_t(clockUs());
+  if (light_.on && now < nextAt_) return false;
+  nextAt_ = now + 1000000 / Light::kFps;
   bytes = size_t(std::max(1.0, std::min(mbps_ * 1e6, double(rate_.load())) / 8 / fps_));
   refs = needKey_ ? 0 : id_;
   return true;

@@ -298,11 +298,11 @@ class Link(
         return w.send(m.toString())
     }
 
-    // send() for the pointer's hot path (WebHost's TD.move): the line written into one builder, made
-    // once. Never held for Wi-Fi (Netlink.holdOut holds only files). kind: 0 remote.mm, 1 remote.wh,
-    // 2 in.mm (WebHost).
+    // send() for the pointer's hot path (WebHost's TD.move / TD.moveCh): the line written into one
+    // builder, made once. Never held for Wi-Fi (Netlink.holdOut holds only files). kind: 0 remote.mm,
+    // 1 remote.wh, 2 in.mm (WebHost). ch: an extra screen of the computer (shared/screen-ch.js), 0 = stream 0.
     private val hot = StringBuilder(96)
-    fun sendMove(kind: Int, a: Double, b: Double, smooth: Boolean): Boolean {
+    fun sendMove(kind: Int, a: Double, b: Double, smooth: Boolean, ch: Int = 0): Boolean {
         val w = ws ?: return false
         if (state != "connected" || !a.isFinite() || !b.isFinite()) return false
         val line = synchronized(hot) {
@@ -311,7 +311,10 @@ class Link(
             when (kind) {
                 0 -> num(num(s.append("{\"t\":\"remote.mm\",\"dx\":"), a).append(",\"dy\":"), b).append(",\"smooth\":").append(smooth)
                 1 -> num(num(s.append("{\"t\":\"remote.wh\",\"dx\":"), a).append(",\"dy\":"), b)
-                2 -> num(num(s.append("{\"t\":\"in.mm\",\"x\":"), a).append(",\"y\":"), b)
+                2 -> {
+                    num(num(s.append("{\"t\":\"in.mm\",\"x\":"), a).append(",\"y\":"), b)
+                    if (ch > 0) s.append(",\"ch\":").append(ch)
+                }
                 else -> return false
             }
             s.append('}').toString()

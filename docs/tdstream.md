@@ -59,6 +59,9 @@ encoding, decoding and drawing.
 | `tds.stop {session}` | sharer to viewer | |
 | `tds.leave {session, why?}` | viewer to sharer | the line didn't come up in 6 s, was silent for 5 s, or the window closed |
 
+A phone that shows every monitor of a computer has a TdStream for each: `tds.offer`, `answer`, `stop` and `leave` carry its `ch` (1 to 3, as
+all of that stream's messages do; none is the first), and a line that fails goes to WebRTC alone. `light: true` in a stream's `screen.policy`:
+only its edge shows now, so at most 2 Mbps and 15 pictures a second, in the same session (`Light` in `core/screen/gate.h`).
 A viewer that wants WebRTC (Receive screen › Stream) says `webrtc: true` in its `screen.policy`, and answers a `tds.offer` that comes all
 the same with `tds.leave {why: 'webrtc'}`. On the sharer it's `pcScreen.webrtc` (Share screen › Stream). `screen.field {n}` from a viewer after
 a tap asks whether a text field of the sharer has the keys; `screen.field {n, text}` is the answer, and there may be none.
