@@ -5271,4 +5271,7 @@
   "Phones and tablets": "휴대폰 및 태블릿",
   "May open a terminal on this computer": "이 컴퓨터의 터미널을 열 수 있음",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "휴대폰의 TwinDesk에서 터미널을 여세요. 이 컴퓨터가 허용 여부를 한 번 묻습니다.",
+  "Some of TwinDesk’s files are missing or can’t be read.": "Some of TwinDesk’s files are missing or can’t be read.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "Quit TwinDesk, then open TwinDesk Portable again to restore its files.",
+  "Install TwinDesk again to restore its files.": "Install TwinDesk again to restore its files.",
 });

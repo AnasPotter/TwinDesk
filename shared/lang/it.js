@@ -4864,4 +4864,7 @@
   "Phones and tablets": "Telefoni e tablet",
   "May open a terminal on this computer": "Può aprire un terminale su questo computer",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "In TwinDesk sul telefono apri Terminale. Questo computer chiede una volta se può farlo.",
+  "Some of TwinDesk’s files are missing or can’t be read.": "Some of TwinDesk’s files are missing or can’t be read.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "Quit TwinDesk, then open TwinDesk Portable again to restore its files.",
+  "Install TwinDesk again to restore its files.": "Install TwinDesk again to restore its files.",
 });

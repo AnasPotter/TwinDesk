@@ -4862,4 +4862,7 @@
   "Phones and tablets": "ਫ਼ੋਨ ਅਤੇ ਟੈਬਲੈੱਟ",
   "May open a terminal on this computer": "ਇਸ ਕੰਪਿਊਟਰ ’ਤੇ ਟਰਮੀਨਲ ਖੋਲ੍ਹ ਸਕਦਾ ਹੈ",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "ਫ਼ੋਨ ’ਤੇ TwinDesk ਵਿੱਚ ਟਰਮੀਨਲ ਖੋਲ੍ਹੋ। ਇਹ ਕੰਪਿਊਟਰ ਇੱਕ ਵਾਰ ਪੁੱਛਦਾ ਹੈ ਕਿ ਕੀ ਇਜਾਜ਼ਤ ਹੈ।",
+  "Some of TwinDesk’s files are missing or can’t be read.": "Some of TwinDesk’s files are missing or can’t be read.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "Quit TwinDesk, then open TwinDesk Portable again to restore its files.",
+  "Install TwinDesk again to restore its files.": "Install TwinDesk again to restore its files.",
 });

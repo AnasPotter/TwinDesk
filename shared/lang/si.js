@@ -4862,4 +4862,7 @@
   "Phones and tablets": "දුරකථන සහ ටැබ්ලට්",
   "May open a terminal on this computer": "මෙම පරිගණකයේ ටර්මිනලයක් විවෘත කළ හැක",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "දුරකථනයේ TwinDesk තුළ ටර්මිනලය විවෘත කරන්න. ඊට ඉඩ තිබේදැයි මෙම පරිගණකය එක් වරක් විමසයි.",
+  "Some of TwinDesk’s files are missing or can’t be read.": "Some of TwinDesk’s files are missing or can’t be read.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "Quit TwinDesk, then open TwinDesk Portable again to restore its files.",
+  "Install TwinDesk again to restore its files.": "Install TwinDesk again to restore its files.",
 });

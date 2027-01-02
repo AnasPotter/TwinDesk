@@ -4870,4 +4870,7 @@
   "Phones and tablets": "טלפונים וטאבלטים",
   "May open a terminal on this computer": "רשאי לפתוח מסוף במחשב הזה",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "ב־TwinDesk בטלפון, יש לפתוח את המסוף. המחשב הזה שואל פעם אחת אם מותר.",
+  "Some of TwinDesk’s files are missing or can’t be read.": "Some of TwinDesk’s files are missing or can’t be read.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "Quit TwinDesk, then open TwinDesk Portable again to restore its files.",
+  "Install TwinDesk again to restore its files.": "Install TwinDesk again to restore its files.",
 });

@@ -4863,4 +4863,7 @@
   "Phones and tablets": "手機和平板電腦",
   "May open a terminal on this computer": "可以開啟此電腦的終端機",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "在手機的 TwinDesk 中開啟「終端機」。此電腦會詢問一次是否允許。",
+  "Some of TwinDesk’s files are missing or can’t be read.": "Some of TwinDesk’s files are missing or can’t be read.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "Quit TwinDesk, then open TwinDesk Portable again to restore its files.",
+  "Install TwinDesk again to restore its files.": "Install TwinDesk again to restore its files.",
 });

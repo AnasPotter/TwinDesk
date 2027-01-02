@@ -4864,4 +4864,7 @@
   "Phones and tablets": "Telefonlar ve tabletler",
   "May open a terminal on this computer": "Bu bilgisayarda terminal açabilir",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "Telefondaki TwinDesk’te Terminal’i açın. Bu bilgisayar izin olup olmadığını bir kez sorar.",
+  "Some of TwinDesk’s files are missing or can’t be read.": "TwinDesk’in bazı dosyaları eksik ya da okunamıyor.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "TwinDesk’ten çıkın, sonra dosyalarını geri getirmek için TwinDesk Portable’ı yeniden açın.",
+  "Install TwinDesk again to restore its files.": "Dosyalarını geri getirmek için TwinDesk’i yeniden kurun.",
 });

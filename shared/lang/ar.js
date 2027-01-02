@@ -5296,4 +5296,7 @@
   "Phones and tablets": "الهواتف والأجهزة اللوحية",
   "May open a terminal on this computer": "يمكنه فتح طرفية على هذا الكمبيوتر",
   "In TwinDesk on the phone, open Terminal. This computer asks once whether it may.": "في TwinDesk على الهاتف، افتح الطرفية. يسأل هذا الكمبيوتر مرة واحدة إن كان ذلك مسموحًا.",
+  "Some of TwinDesk’s files are missing or can’t be read.": "Some of TwinDesk’s files are missing or can’t be read.",
+  "Quit TwinDesk, then open TwinDesk Portable again to restore its files.": "Quit TwinDesk, then open TwinDesk Portable again to restore its files.",
+  "Install TwinDesk again to restore its files.": "Install TwinDesk again to restore its files.",
 });
