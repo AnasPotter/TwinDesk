@@ -1,7 +1,8 @@
 // TwinDesk — Copyright (C) 2026 inukaasith. GPL-3.0, see LICENSE.
 // Audio › Microphone in tdsound (Linux, the Mac): what today's hidden window does (shared/mic-renderer.js) and with its words. This computer's
 // microphone to the other one, its echo, noise and level seen to, and the other's into the TwinDesk microphone, or the output picked.
-// On Windows it's still the page: its web view has all of it.
+// On Windows only the other's, here: played by the web view it would go back with this computer's sound, as Windows leaves one program and its
+// children out of that, which is the engine with us (windows/sound.cpp). Sending is still the page's: its web view has all of it.
 //   told  {t: devices | start-send | stop-send | stop-recv | mic.offer | mic.answer | mic.ice}
 //   says  {t: mic.offer | mic.answer | mic.ice}, {state: {sending, receiving, error, into, outError, inputs, outputs}}
 #pragma once

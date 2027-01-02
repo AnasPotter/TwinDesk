@@ -1,6 +1,7 @@
 // TwinDesk — Copyright (C) 2026 inukaasith. GPL-3.0, see LICENSE.
 // The app's microphone to and from another computer (Audio › Microphone): mic.h with what the app has around it. Linux and the Mac: tdsound does it
-// (core/screen/mic.h). Windows: today's hidden page (shared/mic.html), whose web view has the echo canceller, the devices and WebRTC.
+// (core/screen/mic.h). Windows: a half each. This one's is the hidden page's (shared/mic.html), whose web view has the echo canceller and the
+// microphones; the other's is tdsound's, which isn't heard in the sound this computer sends.
 #pragma once
 #include "apppart.h"
 #include "child.h"
@@ -33,6 +34,11 @@ private:
   std::string with() const;
   void open();
   void tell(const Json &m);
+#ifdef _WIN32
+  void up(bool &half), heard();
+  bool pageUp_ = false, programUp_ = false;
+  Json pageSaid_, programSaid_; // what each said of itself last
+#endif
 
   AppPart p_;
   const Hooks h_;

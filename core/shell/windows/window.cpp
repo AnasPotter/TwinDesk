@@ -844,10 +844,19 @@ void Window::made(ICoreWebView2Controller *c) {
   }).Get(), &t);
 
   // The bridge first; then the page. In the page's own frame only: what's in it belongs to someone else.
-  const std::string script = "if(window===window.top){" + made_["script"].s() + "}";
-  web_->AddScriptToExecuteOnDocumentCreated(wide(script).c_str(), call<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>([this, alive = std::weak_ptr<bool>(alive_)](HRESULT, LPCWSTR) {
-    if (const auto a = alive.lock(); a && *a) ready();
-  }).Get());
+  const auto bridge = [this, alive = std::weak_ptr<bool>(alive_)] {
+    if (const auto a = alive.lock(); !a || !*a) return;
+    const std::string script = "if(window===window.top){" + made_["script"].s() + "}";
+    web_->AddScriptToExecuteOnDocumentCreated(wide(script).c_str(), call<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>([this, alive](HRESULT, LPCWSTR) {
+      if (const auto a = alive.lock(); a && *a) ready();
+    }).Get());
+  };
+  // Before it, for our own pages: without the microphone's permission the sound devices have no names, and nobody asks for it
+  // (add_PermissionRequested) where a page only plays. The other computer's microphone then went to the speakers, not into the
+  // virtual cable (shared/mic-renderer.js). The profile's SetPermissionState doesn't take file:, where our pages are.
+  const std::string mic = Json{{"permission", Json{{"name", "microphone"}}}, {"setting", "granted"}}.text();
+  if (plugin_ || FAILED(web_->CallDevToolsProtocolMethod(L"Browser.setPermission", wide(mic).c_str(), call<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, HRESULT, LPCWSTR>([bridge](HRESULT, LPCWSTR) { bridge(); }).Get())))
+    bridge();
   themed(), fit(), visible();
 }
 

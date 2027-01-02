@@ -6,7 +6,7 @@
 //   told  without an id: own {outs, label} (Audio › This device: what's captured on more of its speakers too, never the default one; none: off), speakers
 //   told  audio.offer and start-send with `at`, the other side's address: by the sound lane (soundlane.h), where it has one too. An offer says
 //         it as `lane {port, key, ms}` beside its sdp, and is answered with {lane: true}; audio.ice {lane: {port}} is where the one that plays is.
-//   told  {mic: …}: Audio › Microphone (mic.h, not Windows); says the same way, {mic: {ready}} first
+//   told  {mic: …}: Audio › Microphone (mic.h; Windows: the other's only); says the same way, {mic: {ready}} first
 //   told  {call: …}: a phone's call (mic.h, not Windows); says the same way
 //   says  own {error}, speakers {outs}; of a device {ready}, audio.offer, audio.answer, audio.ice, {receiving, sending, error, info: {outs, lat}}
 #include "../tdrtc/peer.h"
@@ -360,15 +360,16 @@ struct Program {
   std::unique_ptr<SoundSystem> system = SoundSystem::make([this] { loop.post([this] { changed(); }); });
   Capture capture{loop, *system};
   std::unique_ptr<Own> own;
-#ifndef _WIN32
   std::unique_ptr<MicPeer> mic;
+#ifndef _WIN32
   std::unique_ptr<CallVoice> call;
 #endif
   bool tells = false; // the speakers were asked for
   explicit Program(Loop &l) : loop(l) {}
   ~Program() {
+    mic.reset();
 #ifndef _WIN32
-    mic.reset(), call.reset();
+    call.reset();
 #endif
     own.reset(), devices.clear();
   }
@@ -376,8 +377,8 @@ struct Program {
   void changed() {
     for (const auto &d : devices) d.second->speakers();
     if (own) own->look();
-#ifndef _WIN32
     if (mic) mic->changed();
+#ifndef _WIN32
     if (call) call->changed();
 #endif
     if (tells) speakers();
@@ -392,12 +393,12 @@ struct Program {
     Json m;
     if (!Json::parse(text, m)) return;
     const std::string id = m["id"].s();
-#ifndef _WIN32
     if (m.has("mic")) {
       const auto say = [](const Json &m) { std::cout << Json{{"mic", m}}.text() << std::endl; };
       if (!mic) mic = MicPeer::make(loop, *system, say), say(Json{{"ready", true}});
       return mic->told(m["mic"]);
     }
+#ifndef _WIN32
     if (m.has("call")) {
       if (!call) call = CallVoice::make(loop, *system, [](const Json &m) { std::cout << Json{{"call", m}}.text() << std::endl; });
       return call->told(m["call"]);
