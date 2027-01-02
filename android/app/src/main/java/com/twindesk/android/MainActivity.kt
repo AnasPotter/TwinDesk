@@ -510,7 +510,7 @@ private fun Devices(core: Core, v: Int, open: () -> Unit) {
     val away = Focus.away(core)?.id // it has its own card, above (AwayTile)
     for (h in core.hosts()) {
         if (h.id == host?.id || h.id == away || !core.isNear(h.id)) continue
-        val connecting = link.state == "connecting" && link.host?.id == h.id
+        val connecting = core.connecting(h.id)
         list += Dev(h.id, h.name, false, false, if (connecting) tr("Connecting…") else tr("Nearby · Tap to connect"), connecting) {
             if (peer.connected) peer.disconnect()
             if (host != null) core.switchTo(h) else core.connect(h)
@@ -790,7 +790,7 @@ private fun OverviewPage(core: Core, v: Int, connection: Boolean) {
         var first = false
         for (h in hosts) {
             val near = core.isNear(h.id)
-            MacRow(h.name, if (link.state == "connecting" && link.host?.id == h.id) tr("Connecting…") else if (near && !core.discovery.found.containsKey(h.id)) tr("Paired · Nearby over Bluetooth") else if (near) tr("Paired · Nearby") else tr("Paired · Not nearby"), first, icon = Ico.display) {
+            MacRow(h.name, if (core.connecting(h.id)) tr("Connecting…") else if (near && !core.discovery.found.containsKey(h.id)) tr("Paired · Nearby over Bluetooth") else if (near) tr("Paired · Nearby") else tr("Paired · Not nearby"), first, icon = Ico.display) {
                 Secondary(tr("Forget"), pal.muted) { core.forget(h.id) }
                 // Nearby: Take over (a phone's hello takes the computer from whoever has it).
                 Primary(if (near) tr("Take over") else tr("Connect")) { core.connect(h) }

@@ -263,7 +263,8 @@ class Peer(val core: Core) : PeerServer.Handler, Link.Events {
         val accidental = code == null || code !in setOf("local", Proto.E.RELEASED, Proto.E.REPLACED, Proto.E.BAD_TOKEN, Proto.E.BUSY)
         if (!accidental || link.state == "failed") { resumeUntil = 0; return }
         if (resumeUntil == 0L) resumeUntil = System.currentTimeMillis() + Proto.PHONE_GRACE_MS
-        core.bg.schedule({
+        nextTry?.cancel(false) // one at a time (#1043)
+        nextTry = core.bg.schedule({
             if (System.currentTimeMillis() > resumeUntil || connected || link.state == "connecting" || link.pair != null) return@schedule
             val h = paired().find { it.id == host.id } ?: return@schedule
             core.discovery.phones[h.id]?.let { f -> if (f.port > 0) { h.address = f.address; h.port = f.port } }
@@ -271,6 +272,7 @@ class Peer(val core: Core) : PeerServer.Handler, Link.Events {
         }, 2, TimeUnit.SECONDS)
     }
     @Volatile private var resumeUntil = 0L
+    @Volatile private var nextTry: java.util.concurrent.ScheduledFuture<*>? = null
 
     // ---- as the host (PeerServer.Handler) ----
 

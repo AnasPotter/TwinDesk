@@ -678,8 +678,19 @@ class Core private constructor(val ctx: Context) : Link.Events {
         if (inBackground()) { resumeLater = host; Log.i("TwinDesk", "dropped in the background: reconnecting when TwinDesk opens"); return }
         if (resumeUntil == 0L) resumeUntil = System.currentTimeMillis() + Proto.PHONE_GRACE_MS
         resumeHost = host
-        bg.schedule({ resume() }, 1500, TimeUnit.MILLISECONDS)
+        retry(1500)
     }
+
+    // The next try at the session that dropped: one at a time, or each tap on Connect would add one that goes on beside the others (#1043).
+    private var nextTry: java.util.concurrent.ScheduledFuture<*>? = null
+    @Synchronized private fun retry(ms: Long) {
+        nextTry?.cancel(false)
+        nextTry = bg.schedule({ resume(); main.post { changed() } }, ms, TimeUnit.MILLISECONDS)
+    }
+
+    // Connecting to this computer, or between two tries of it ("Connecting…" stays).
+    fun connecting(h: String): Boolean = (link.state == "connecting" && link.host?.id == h) ||
+        (link.state == "idle" && link.pair == null && !peer.connected && resumeHost?.id == h && System.currentTimeMillis() < resumeUntil)
 
     // This is only consent to return to one already-paired Mac, never permission to take over.
     // Synchronous removal makes Disconnect survive an immediate process death.

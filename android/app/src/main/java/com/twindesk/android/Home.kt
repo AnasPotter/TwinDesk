@@ -751,7 +751,7 @@ private fun idleCards(core: Core, v: Int, away: Focus.Dev?, tabs: List<HomeTab>,
 private fun AwayCard(core: Core, v: Int, d: Focus.Dev, tabs: List<HomeTab>) {
     @Suppress("UNUSED_EXPRESSION") v
     val near = Focus.nearby(core, d)
-    val connecting = core.link.state == "connecting" && core.link.host?.id == d.id || core.peer.waitingFor == d.id
+    val connecting = core.connecting(d.id) || core.peer.waitingFor == d.id
     HomeCard {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             DevicePicture(d.kind == "phone", near)
@@ -837,7 +837,7 @@ private fun DevicesCard(core: Core, v: Int, which: String) {
         for (h in core.hosts()) {
             val near = core.isNear(h.id)
             if ((which == "nearby" && !near) || h.id == away) continue
-            list += D(h.id, Ico.display, h.name, if (near) tr("Paired · Nearby") else tr("Paired · Not nearby"), tr("Connect"), link.state == "connecting" && link.host?.id == h.id) { core.connect(h) }
+            list += D(h.id, Ico.display, h.name, if (near) tr("Paired · Nearby") else tr("Paired · Not nearby"), tr("Connect"), core.connecting(h.id)) { core.connect(h) }
         }
         val nearPhones = if (peer.on) peer.nearby() else emptyList()
         for (f in peer.paired()) {
@@ -1042,7 +1042,7 @@ internal fun AwayTile(core: Core, v: Int) {
     @Suppress("UNUSED_EXPRESSION") v
     val d = Focus.away(core) ?: return
     val near = Focus.nearby(core, d)
-    val connecting = core.link.state == "connecting" && core.link.host?.id == d.id || core.peer.waitingFor == d.id
+    val connecting = core.connecting(d.id) || core.peer.waitingFor == d.id
     val shape = RoundedCornerShape(22.dp)
     Row(
         Modifier.padding(bottom = 14.dp).fillMaxWidth().clip(shape).background(pal.card).border(1.dp, pal.line, shape)
