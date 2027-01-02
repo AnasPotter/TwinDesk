@@ -529,6 +529,8 @@
   "Done": "בוצע",
   "Don’t skip": "אל תדלג",
   "Connection troubleshooter": "פותר בעיות חיבור",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.",
   "Transport": "תעבורה",
   "Round-trip time": "זמן הלוך-חזור",
   "Identity could not be verified": "הזהות לא אומתה",

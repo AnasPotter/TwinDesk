@@ -2,6 +2,7 @@
 #include "appsystem.h"
 #include "js.h"
 #include "png.h"
+#include "program.h"
 #ifdef _WIN32
 #include "windows/text.h"
 #endif
@@ -58,10 +59,17 @@ AppSystem::AppSystem(AppPart part, Hooks h) : p_(std::move(part)), h_(std::move(
 {
   Firewall::Hooks f;
   f.tcp = h_.tcp, f.udp = h_.udp;
-  f.change = [this] { p_.push(); };
+  f.change = [this] {
+    const Json &fw = firewall_->view();
+    if (kMac && !fw["checking"].yes() && fw["ok"].is(false))
+      p_.log(fw["blockAll"].yes() ? "[firewall] macOS blocks all incoming connections." : "[firewall] macOS blocks incoming connections to twindesk-engine.");
+    p_.push();
+  };
 #ifdef _WIN32
   f.ps = ps::real(p_.loop), f.exe = program();
   f.scripts = std::filesystem::weakly_canonical(p_.app / "scripts").u8string();
+#elif defined(__APPLE__)
+  f.run = runner(p_.loop), f.macExe = Program::self();
 #elif defined(__linux__)
   f.run = runner(p_.loop);
   f.kept = [this] { return h_.read("firewall.json"); };
@@ -105,9 +113,7 @@ void AppSystem::start() {
   for (const char *c : {"", "-connected"}) if (kWin) image(tray::icon(p_.settings()["ui"]["tray"].s(), light_, *c)); // asked for while starting, kept after
   tray_ = p_.number();
   if (!p_.window.ask("tray.new", trayIcon())) tray_ = 0, p_.log("No tray here");
-#ifndef __APPLE__ // the Mac's asks by itself
   firewall_->check();
-#endif
 }
 
 // ---- the tray ----
@@ -198,7 +204,7 @@ void AppSystem::state(Json &o) const {
   o.set("startup", startup_), o.set("firewall", firewall_->view());
   const Json &fw = firewall_->view(), &set = p_.settings()["setup"];
   const std::string helper = o["kvmState"]["helper"].s();
-  const bool checking = js::truthy(fw["checking"]);
+  const bool checking = kMac || js::truthy(fw["checking"]); // the Mac's Setup is driven by its own permissions
   Json miss = Json::List{};
 #ifdef __linux__
   const auto at = input_->session();
@@ -213,7 +219,7 @@ void AppSystem::state(Json &o) const {
   s.set("input", !helper.empty() ? "" : wayland ? "uinput" : "x11"), s.set("access", wayland ? access.view() : Json()), s.set("inputNote", inputNote_), s.set("helperError", helper);
   o.set("session", s);
 #else
-  if (fw["ok"].is(false) && !checking && !js::truthy(fw["error"])) miss.push("firewall");
+  if (kWin && fw["ok"].is(false) && !checking && !js::truthy(fw["error"])) miss.push("firewall");
   if (!helper.empty() && helper != "starting") miss.push("helper");
   const Json &driver = o["pcScreen"]["vdd"]; // Extend's: optional
   if (driver["checked"].yes() && !driver["installed"].yes()) miss.push("driver");

@@ -536,6 +536,8 @@
   "Done": "ਹੋ ਗਿਆ",
   "Don’t skip": "ਛੱਡੋ ਨਾ",
   "Connection troubleshooter": "ਕਨੈਕਸ਼ਨ ਦੀ ਸਮੱਸਿਆ ਲੱਭੋ",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.",
   "Transport": "ਟ੍ਰਾਂਸਪੋਰਟ",
   "Round-trip time": "ਆਉਣ-ਜਾਣ ਦਾ ਸਮਾਂ",
   "Identity could not be verified": "ਪਛਾਣ ਦੀ ਪੁਸ਼ਟੀ ਨਹੀਂ ਹੋਈ",

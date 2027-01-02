@@ -42,6 +42,7 @@ public:
   };
   using Run = std::function<void(const std::vector<std::string> &command, int ms, std::function<void(const Ran &)>)>;
   struct Hooks {
+    std::optional<std::string> macExe; // on Mac, the engine's path (empty if it couldn't be read)
     // Linux
     Run run; // pkexec too
     std::function<Json()> kept; // firewall.json: what ufw was fixed for (it can't be asked)
@@ -69,6 +70,7 @@ private:
   void found(Json r);
   void failed(const std::string &why);
   void windows(std::function<void(const Json &)> done);
+  void mac(std::function<void(const Json &)> done);
   void linux_(bool fixed, std::function<void(const Json &)> done);
   void active(Zones done);
   void open(std::function<void(bool)> done);

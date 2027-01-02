@@ -536,6 +536,8 @@
   "Done": "Bitti",
   "Don’t skip": "Atlama",
   "Connection troubleshooter": "Bağlantı sorun giderici",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "macOS güvenlik duvarı TwinDesk’e gelen bağlantıları engelliyor. Sistem Ayarları › Ağ › Güvenlik Duvarı › Seçenekler bölümünde twindesk-engine için “Gelen bağlantılara izin ver”i seçin, ardından “Tekrar kontrol et”e tıklayın.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "macOS güvenlik duvarı gelen tüm bağlantıları engelliyor. Sistem Ayarları › Ağ › Güvenlik Duvarı › Seçenekler bölümünde “Gelen tüm bağlantıları engelle”yi kapatın, ardından “Tekrar kontrol et”e tıklayın.",
   "Transport": "Bağlantı türü",
   "Round-trip time": "Gidiş dönüş süresi",
   "Identity could not be verified": "Bilgisayarın kimliği doğrulanamadı",

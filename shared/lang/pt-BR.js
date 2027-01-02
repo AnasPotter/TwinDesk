@@ -529,6 +529,8 @@
   "Double-tap the hotkey to take everything back": "Pressione a tecla de atalho duas vezes para trazer tudo de volta",
   "Double-tap to turn cursor sharing on or off": "Pressione duas vezes para ativar ou desativar o compartilhamento do cursor",
   "Connection troubleshooter": "Solução de problemas da conexão",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.",
   "Transport": "Tipo de conexão",
   "Round-trip time": "Tempo de ida e volta",
   "Identity could not be verified": "Não foi possível verificar a identidade do computador",
