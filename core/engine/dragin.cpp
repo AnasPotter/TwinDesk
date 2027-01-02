@@ -447,7 +447,7 @@ void DragIn::release() {
   if (os_ == Os::Windows) {
     d->state = Drag::Dropping;
     // The button the mouse's piece lets go drops it. The folder is for "Dropped in …"; and the helper is told, if that button didn't reach it.
-    on_.under(safe([this, d](const std::string &folder, bool) { if (cur_ == d && !folder.empty()) d->where = folder; }));
+    if (on_.under) on_.under(safe([this, d](const std::string &folder, bool) { if (cur_ == d && !folder.empty()) d->where = folder; }));
     loop_.after(400, safe([this, d] { if (cur_ == d && d->state == Drag::Dropping) tell(d, "dragDrop", Json{{"drag", d->drag}}); }));
     return;
   }

@@ -312,6 +312,14 @@ async function alone() {
   check('then the whole file is in its place', await until(async () => (await ask('state')).said.some((q) => q[0] === 'dragFile' && q[1].state === 'ok')) && fs.readFileSync(temp).equals(data), (await ask('state')).said);
   fs.closeSync(reader);
 
+  // Dropped where nobody knows the folder under the pointer: still dropped.
+  await fresh('windows');
+  await ask('start', { os: 'windows', dir: D.cpp, bare: true });
+  await ask('drag', { m: { drag: 'd', list: [{ rel: 'a', size: 1 }] } });
+  await until(async () => (await ask('state')).said.some((q) => q[0] === 'dragStart'));
+  await ask('release');
+  check('a drop without the folder under it', await until(async () => (await ask('state')).said.some((q) => q[0] === 'dragDrop')));
+
   // Bytes faster than the disk: whoever sends waits.
   await fresh('linux');
   await ask('drag', { m: { drag: 'd', list: [{ rel: 'big', size: 64 * MB }] } });

@@ -35,7 +35,7 @@ int main() {
     h.accepts = [&] { return set["accepts"].yes(); };
     h.edge = [&] { return set["edge"].yes(); };
     h.driven = [&] { return set["driven"].yes(); };
-    h.under = [&](std::function<void(std::string, bool)> go) { loop.after(5, [go, f = set["under"].s(), t = set["desktop"].yes()] { go(f, t); }); };
+    if (!o["bare"].yes()) h.under = [&](std::function<void(std::string, bool)> go) { loop.after(5, [go, f = set["under"].s(), t = set["desktop"].yes()] { go(f, t); }); };
     h.changed = [] {};
     h.log = [&](const std::string &l) { said.push_back(Json::List{"log", l}); };
     h.helper = [&](const char *cmd, const Json &m) { said.push_back(Json::List{cmd, m}); };

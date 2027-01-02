@@ -97,12 +97,15 @@ FileBox::Unit &FileBox::unit(const std::string &to) {
   if (on_.into) r.into = on_.into;
   else if (!on_.mac()) r.into = [this](const std::vector<std::string> &l, const Json &app) { on_.helper("pasteFiles", Json{{"paths", paths(l)}, {"hwnd", app["hwnd"]}}, {}); };
   if (!on_.mac() && !on_.show) r.flickShow = [this](const std::string &d, const std::vector<std::string> &l) { on_.helper("selectItems", Json{{"dir", d}, {"names", names(l)}}, {}); };
-  if (on_.under) r.under = [this](std::function<void(std::string)> go) { on_.under([go](std::string d, bool) { go(std::move(d)); }); };
+  // Windows: its helper knows the folder under the pointer.
+  auto under = on_.under;
+  if (!under && !on_.mac()) under = [this](std::function<void(std::string, bool)> go) { on_.helper("folderAt", Json(), [go](const Json &m) { go(m["path"].s(), m["desktop"].yes()); }); };
+  if (under) r.under = [under](std::function<void(std::string)> go) { under([go](std::string d, bool) { go(std::move(d)); }); };
   if (!on_.mac()) r.claims = [&u](const Json &m) { return u.drag->mine(m); }; // a paste Explorer copies itself
   u.receive = std::make_unique<Receive>(shared_, incoming_, r, on_.system, on_.home);
 
   DragIn::Hooks d;
-  d.send = r.send, d.accepts = r.accepts, d.folder = r.folder, d.log = on_.log, d.under = on_.under, d.helper = on_.drags, d.popup = on_.popup, d.show = on_.show;
+  d.send = r.send, d.accepts = r.accepts, d.folder = r.folder, d.log = on_.log, d.under = under, d.helper = on_.drags, d.popup = on_.popup, d.show = on_.show;
   d.driven = [this, &u] { return on_.driven() && (!on_.driver || on_.driver().empty() || on_.driver() == u.id); };
   d.edge = [this] { return on_.settings()["edgeDrag"].yes(); };
   d.changed = [this] { on_.dragged(), on_.change(); };
