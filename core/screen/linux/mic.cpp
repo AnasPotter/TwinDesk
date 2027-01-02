@@ -130,6 +130,10 @@ private:
 
   // ---- this computer's microphone, there ----
 
+#ifdef _WIN32 // the page's (shared/mic.html)
+  void startSend(const Json &) {}
+  void stopSend() {}
+#else
   void startSend(const Json &m) {
     stopSend();
     send_ = make(m, "recv");
@@ -164,6 +168,7 @@ private:
     send_->peer->close();
     send_.reset();
   }
+#endif
 
   Loop &loop_;
   SoundSystem &system_;

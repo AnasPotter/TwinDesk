@@ -111,19 +111,27 @@ void AppMic::tick() {
 
 void AppMic::open() {
 #ifdef _WIN32
+  pageUp_ = programUp_ = false, pageSaid_ = programSaid_ = Json();
   Pages::Want o; // hidden: it only carries sound
   o.page = p_.app / ".." / "shared" / "mic.html", o.preload = p_.app / ".." / "shared" / "preload-mic.js";
   o.at = {0, 0, 200, 100}, o.taskbar = false, o.autoplay = true;
   Pages::Heard x;
   x.said = [this](const std::string &channel, const Json &v) {
-    if (channel == "mic-ready") mic_->ready();
+    if (channel == "mic-ready") up(pageUp_);
     else if (channel == "mic-out") mic_->fromWin(v.at(0));
-    else if (channel == "mic-state") mic_->fromWin(Json{{"state", v.at(0)}});
+    else if (channel == "mic-state") pageSaid_ = v.at(0), heard();
   };
   x.happened = [this](const std::string &what, const Json &) {
-    if (what == "closed" && mic_) mic_->gone(), page_.reset();
+    if (what == "closed" && mic_) mic_->gone(), page_.reset(), program_.reset();
   };
   page_ = p_.pages.open(o, std::move(x));
+  program_ = std::make_unique<Child>(p_.loop, std::vector<std::string>{p_.tdsound}, [this](const Json &x) {
+    const Json &m = x["mic"];
+    if (m["ready"].yes()) up(programUp_);
+    else if (m.has("state")) programSaid_ = m["state"], heard();
+    else if (m.kind() == Json::Object) mic_->fromWin(m);
+  }, [this] { mic_->gone(), page_.reset(), program_.reset(); });
+  program_->say(Json{{"mic", Json{{"t", "open"}}}});
 #else
   program_ = std::make_unique<Child>(p_.loop, std::vector<std::string>{p_.tdsound}, [this](const Json &x) {
     const Json &m = x["mic"];
@@ -134,9 +142,29 @@ void AppMic::open() {
 #endif
 }
 
+#ifdef _WIN32
+void AppMic::up(bool &half) {
+  half = true;
+  if (pageUp_ && programUp_) mic_->ready();
+}
+
+// One state of both: what's sent and the microphones are the page's, what's played and where the program's.
+void AppMic::heard() {
+  Json s{{"sending", pageSaid_["sending"]}, {"inputs", pageSaid_["inputs"]}, {"error", pageSaid_["error"].s().empty() ? programSaid_["error"] : pageSaid_["error"]}};
+  for (const char *k : {"receiving", "into", "outError", "outputs"}) s.set(k, programSaid_[k]);
+  mic_->fromWin(Json{{"state", s}});
+}
+#endif
+
 void AppMic::tell(const Json &m) {
-  if (program_) program_->say(Json{{"mic", m}});
-  if (page_) page_->tell("mic", m);
+#ifdef _WIN32
+  const Json &t = m["t"];
+  const bool theirs = t.is("mic.offer") || t.is("stop-recv") || (t.is("mic.ice") && m["to"].is("recv")), both = t.is("devices");
+#else
+  const bool theirs = true, both = true;
+#endif
+  if (program_ && (theirs || both)) program_->say(Json{{"mic", m}});
+  if (page_ && (!theirs || both)) page_->tell("mic", m);
 }
 
 void AppMic::stop() {
