@@ -6,7 +6,9 @@
 // stderr; stdout is JSON only. Exits (after releaseAll and ungrab) when stdin closes.
 // Two backends: X11 (XInput2 + XTest, capture.c / inject.c) and, in a Wayland session or with
 // MACSHARE_HELPER_BACKEND=uinput, evdev + uinput (wl.c). `ready` says which.
+#define _GNU_SOURCE
 #include "helper.h"
+#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -66,6 +68,12 @@ static void dispatch(const char *line) {
   char extra[200] = "";
   if (!strcmp(cmd, "clipFiles")) { // both backends: an X client of its own (xclip.c)
     xclip_files(jnum(c, "id", 0));
+    json_free(c);
+    return;
+  }
+  if (!strcmp(cmd, "padEdges")) { // both backends (padedge.c)
+    padedge_set(c, extra, sizeof extra);
+    reply(c, NULL, extra);
     json_free(c);
     return;
   }
@@ -142,7 +150,7 @@ static void dispatch(const char *line) {
     } else if (!strcmp(cmd, "watchRelease")) {
       wl_watch_release(!jbool(c, "off", 0));
     } else if (!strcmp(cmd, "moveTo")) {
-      wl_move_to((int)jnum(c, "x", 0), (int)jnum(c, "y", 0));
+      wl_point_to((int)jnum(c, "x", 0), (int)jnum(c, "y", 0));
     } else if (!strcmp(cmd, "flickSides")) { // X11 only (drop.c)
     } else if (!strcmp(cmd, "dragStrip")) { // Full KVM: the service's helper wants the strip; we have the X display (wlstrip.c)
       if (jbool(c, "on", 0) && wlstrip_available()) wlstrip_show((int)jnum(c, "x", 0), (int)jnum(c, "y", 0), (int)jnum(c, "w", 2), (int)jnum(c, "h", 2), side_of(jstr(c, "side", NULL)), jbool(c, "back", 0), 1);
@@ -346,8 +354,16 @@ static int run_wayland(void) {
   }
 }
 
+// The pointer before other programs on a busy computer, where the system lets us. This thread only: those it starts are like
+// any other.
+static void urgent(void) {
+  struct sched_param p = { .sched_priority = 5 };
+  if (sched_setscheduler(0, SCHED_RR | SCHED_RESET_ON_FORK, &p) != 0) (void)!nice(-10);
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
+  urgent();
   const char *b = getenv("MACSHARE_HELPER_BACKEND");
   const char *st = getenv("XDG_SESSION_TYPE");
   if ((b && !strcmp(b, "uinput")) || (!(b && !strcmp(b, "x11")) && st && !strcmp(st, "wayland"))) return run_wayland();

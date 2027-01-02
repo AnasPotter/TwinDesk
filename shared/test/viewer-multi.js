@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-function fixture(W = 400, H = 800) {
+function fixture(W = 400, H = 800, app = null) {
   const windowEvents = new Map();
   const documentEvents = new Map();
   const frames = [];
@@ -33,7 +33,7 @@ function fixture(W = 400, H = 800) {
       dispatch(k, ev = {}) { for (const fn of [...(listeners.get(k) || [])]) fn({ target: e, preventDefault() {}, stopPropagation() {}, ...ev }); },
       appendChild(c) { c.parentNode = e; e.children.push(c); return c; },
       removeChild(c) { const i = e.children.indexOf(c); if (i >= 0) e.children.splice(i, 1); c.parentNode = null; return c; },
-      setAttribute() {}, closest(sel) { return sel === '#td-screens' && e._inControls ? e : null; },
+      dispatchEvent(ev) { e.dispatch(ev.type); }, setAttribute() {}, closest(sel) { return sel === '#td-screens' && e._inControls ? e : null; },
       play() { return Promise.resolve(); }, requestVideoFrameCallback(fn) { frames.push(fn); },
       getContext() { return { setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} }; },
     };
@@ -47,7 +47,7 @@ function fixture(W = 400, H = 800) {
   const kbd = el('textarea', 'kbd');
   const body = el('body');
   body.classList = classList();
-  const nodes = { video: main, audio, overlay, 'pointer-cue': pointerCue, kbd };
+  const nodes = { video: main, audio, overlay, 'pointer-cue': pointerCue, kbd, by: Object.assign(el('div', 'by'), { firstChild: el('small') }) };
   const document = {
     hidden: false,
     getElementById: (id) => nodes[id],
@@ -62,6 +62,7 @@ function fixture(W = 400, H = 800) {
     TD: {
       send: (json) => sent.push(JSON.parse(json)), ready() {}, playing() {}, videoState() {}, videoMetrics() {}, haptic() {}, detail() {}, event: (e) => events.push(e),
       canDecodeVideo: () => true,
+      ...(app || {}),
     },
   };
   class Peer {
@@ -78,8 +79,13 @@ function fixture(W = 400, H = 800) {
     getTransceivers() { return []; }
     async getStats() { return new Map(); }
   }
+  // What a <video> says of itself by nature; the fake ones above say it of their own.
+  function Media() {}
+  for (const name of ['videoWidth', 'videoHeight', 'srcObject', 'paused', 'readyState']) {
+    Object.defineProperty(Media.prototype, name, { get() { return name === 'paused' ? true : name === 'srcObject' ? null : 0; }, set() {}, configurable: true });
+  }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../android/app/src/main/assets/web/viewer.js'), 'utf8'), {
-    window, document, RTCPeerConnection: Peer, MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
+    window, document, HTMLVideoElement: function () {}, HTMLMediaElement: Media, Event: class { constructor(type) { this.type = type; } }, RTCPeerConnection: Peer, MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
     console: { log() {} }, performance: { now: () => now },
     setTimeout: (fn, ms = 0) => { const id = ++timerId; timers.set(id, { fn, at: now + ms }); return id; },
     clearTimeout: (id) => timers.delete(id),
@@ -500,7 +506,86 @@ async function viewAndEdgeKept() {
   assert.strictEqual(at(mainPane).w, 800 - 40 - 8);
 }
 
+// TdStream: the app draws every screen itself, under the page, and the page says where each goes (TdPicture.kt).
+async function everyScreenUnder() {
+  const placed = new Map(), paned = new Map();
+  const f = fixture(400, 800, {
+    place: (x, y, zoom) => placed.set(0, { x, y, zoom }), placeCh: (ch, x, y, zoom) => placed.set(ch, { x, y, zoom }),
+    pane: (ch, x, y, w, h, s, o, slide) => paned.set(ch, { x, y, w, h, s, o, slide }),
+  });
+  f.window.devicePixelRatio = 2;
+  const recv = f.recv, html = f.document.documentElement;
+  const display = (x, primary) => ({ id: String(x), x, y: 0, w: 1920, h: 1080, primary });
+  recv({ t: 'opts', inputOn: true, touch: 'pad', tap: true, sound: false, touchpadZoom: true });
+  recv({ t: 'tds.offer', session: 11, viewerGeneration: 5 });
+  recv({ t: 'tds.size', session: 11, w: 1920, h: 1080 });
+  recv({ t: 'screen.state', on: true, mode: 'mirror', touch: false, display: display(1920, false) });
+  assert.ok(html.classList.contains('under') && f.main.classList.contains('under'));
+  assert.strictEqual(paned.size, 0, 'by itself it fills the screen');
+
+  recv({ t: 'screen.state', on: true, mode: 'mirror', ch: 1, display: display(0, true) });
+  recv({ t: 'tds.offer', session: 21, ch: 1 });
+  const extraVideo = extraVideoOf(f);
+  assert.ok(!extraVideo.classList.contains('under'), 'no picture yet');
+  recv({ t: 'tds.size', session: 20, ch: 1, w: 800, h: 600 });
+  assert.strictEqual(extraVideo.videoWidth, 0, 'the size of an older one');
+  recv({ t: 'tds.size', session: 21, ch: 1, w: 1920, h: 1080 });
+  assert.strictEqual(extraVideo.videoWidth, 1920);
+  assert.ok(extraVideo.classList.contains('under'));
+  assert.strictEqual(f.peers.length, 0, 'no WebRTC');
+  const same = (ch, p) => {
+    const a = at(p), b = paned.get(ch);
+    assert.deepStrictEqual([b.x, b.y, b.w, b.h, b.s, b.o], [a.x * 2, a.y * 2, a.w * 2, a.h * 2, a.s, Number(p.style.opacity)], `the picture of ${ch} is where its pane is, in the phone's own pixels`);
+  };
+  const extraPane = extraPaneOf(f), mainPane = paneOf(f, f.main);
+  same(0, mainPane); same(1, extraPane);
+
+  // The peeking one is tapped: both slide, in the app too.
+  f.pointer('pointerdown', 1, 200, 20); f.pointer('pointerup', 1, 200, 20);
+  same(0, mainPane); same(1, extraPane);
+  assert.strictEqual(paned.get(1).s, 1);
+  assert.ok(paned.get(0).slide && paned.get(1).slide);
+
+  // A pinch zooms that screen's picture only.
+  barOf(f).children[0].dispatch('click');
+  f.pointer('pointerdown', 2, 150, 200); f.pointer('pointerdown', 3, 250, 200);
+  f.pointer('pointermove', 2, 50, 200); f.pointer('pointermove', 3, 350, 200);
+  f.flushFrames();
+  f.pointer('pointerup', 2, 50, 200); f.pointer('pointerup', 3, 350, 200);
+  assert.ok(placed.get(1).zoom > 1.5);
+  assert.strictEqual(placed.get(0).zoom, 1);
+
+  // Its line breaks: that one goes through WebRTC, in the same pane, and the other stays.
+  recv({ t: 'tds.lost', session: 21, ch: 1 });
+  assert.ok(!extraVideo.classList.contains('under') && f.main.classList.contains('under'));
+  recv({ t: 'rtc.offer', session: 22, ch: 1, viewerGeneration: 5, sdp: 'extra' });
+  await tick();
+  f.peers[0].ontrack({ track: { kind: 'video' }, receiver: {} });
+  assert.strictEqual(extraPaneOf(f), extraPane);
+  assert.ok(f.sent.some((m) => m.t === 'rtc.answer' && m.session === 22 && m.ch === 1));
+  assert.ok(html.classList.contains('under'));
+
+  // And gone: the one left fills the screen again.
+  recv({ t: 'screen.state', ch: 1, on: false });
+  assert.deepStrictEqual([paned.get(0).w, paned.get(1).w], [0, 0]);
+  assert.ok(f.main.classList.contains('under'));
+  recv({ t: 'stream.stop' });
+  assert.ok(!html.classList.contains('under') && !f.main.classList.contains('under'));
+}
+
+// A mouse held on one screen and let go on another: let go there, in the middle of it.
+async function mouseDragCrosses() {
+  const f = fixture(800, 400);
+  await setupMulti(f);
+  const mouse = { pointerType: 'mouse' }, n = f.sent.length;
+  f.pointer('pointerdown', 1, 600, 200, mouse); f.pointer('pointermove', 1, 200, 200, mouse); f.pointer('pointerup', 1, 200, 200, mouse);
+  assert.deepStrictEqual(f.sent.slice(n).filter((m) => m.t.startsWith('in.')).map((m) => [m.t, m.ch || 0]), [['in.md', 0], ['in.mm', 1], ['in.mu', 1]]);
+  assert.ok(Math.abs(f.sent.at(-1).x - 0.5) < 0.01);
+}
+
 async function main() {
+  await mouseDragCrosses();
+  await everyScreenUnder();
   await peekingIsLight();
   await dragCrosses();
   await viewAndEdgeKept();

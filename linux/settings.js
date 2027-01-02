@@ -16,9 +16,9 @@ const { normalizeFolder } = require('../shared/received.js');
 // The keys that can be held to move a window to the other computer (the helper grabs with them).
 const MOVE_KEYS = ['ControlRight', 'ControlLeft', 'ShiftRight', 'ShiftLeft', 'AltRight', 'AltLeft', 'MetaRight', 'MetaLeft'];
 
-const TABS = ['home', 'explore', 'drop', 'biounlock', 'fullkvm', 'meshmgr', 'phone', 'overview', 'connection', 'mirror', 'papps', 'calls', 'messages', 'media', 'pfiles', 'mac-pc', 'pc-mac', 'cursor', 'keyboard', 'activity', 'clipboard', 'notifications', 'files', 'mount', 'terminal', 'audio', 'camera', 'controller', 'remote', 'deck', 'apps', 'rezume', 'multi', 'debug', 'web', 'airplay', 'iossign', 'general', 'about'];
+const TABS = ['home', 'explore', 'drop', 'biounlock', 'fullkvm', 'meshmgr', 'phone', 'overview', 'connection', 'mirror', 'papps', 'calls', 'messages', 'media', 'pfiles', 'mac-pc', 'pc-mac', 'cursor', 'keyboard', 'activity', 'clipboard', 'notifications', 'files', 'mount', 'terminal', 'audio', 'camera', 'controller', 'remote', 'gamepad', 'deck', 'apps', 'rezume', 'multi', 'debug', 'web', 'airplay', 'iossign', 'general', 'about'];
 
-const PLUGIN_TAB = /^p-[a-z0-9-]{1,62}$/; // a plugin's page (shared/ui-plugins.js)
+const PLUGIN_TAB = /^p-[a-z0-9-]{1,62}$/; // a plugin's page (shared/ui/ui-plugins.js)
 const OLD_TABS = { display: 'mac-pc', receive: 'mac-pc', share: 'pc-mac' }; // older names
 
 const bool = (v, d) => (typeof v === 'boolean' ? v : d);
@@ -116,6 +116,7 @@ function normalize(s) {
       queueLatest: bool(c.queueLatest, false), // … and the latest of those it sends lands on this clipboard
     },
     monitor: {
+      webrtc: bool(mon.webrtc, false), // TwinDesk 4: the other's screen comes through WebRTC, not TdStream
       volume: Math.round(num(mon.volume, 1, 0, 1) * 100) / 100,
       mute: bool(mon.mute, false),
       // Playback of shared screens, both directions, the same on both computers (pair.sync
@@ -226,13 +227,16 @@ function normalize(s) {
     pcScreen: { // Display › PC → Mac; Off/Mirror/Extend itself is never saved
       monitor: typeof pcs.monitor === 'string' ? pcs.monitor : '', // Electron display id for Mirror ('' = main)
       mbps: [10, 20, 30, 50, 80].includes(pcs.mbps) ? pcs.mbps : 30, // same presets as the Mac
-      maxHeight: [0, 1080, 1440, 2160].includes(pcs.maxHeight) ? pcs.maxHeight : 1080, // stream size (0 = full pixels)
-      fps: [0, 30, 60].includes(pcs.fps) ? pcs.fps : 0, // frame rate cap (0 = the display's refresh rate)
+      maxHeight: [0, 720, 1080, 1440, 2160].includes(pcs.maxHeight) ? pcs.maxHeight : 1080, // stream size (0 = full pixels)
+      fps: [0, 30, 60, 120].includes(pcs.fps) ? pcs.fps : 0, // frame rate cap (0 = the display's refresh rate)
+      soundKbps: [0, 64, 96, 128, 192].includes(pcs.soundKbps) ? pcs.soundKbps : 0, // TwinDesk 4, TdStream: 0 = 128, less on a slow line
+      colors: pcs.colors === 'full' ? 'full' : '', // TwinDesk 4, TdStream: 4:4:4 where the viewer shows it
       extendSize: ['mac', '1920x1080', '2560x1440', '3840x2160'].includes(pcs.extendSize) ? pcs.extendSize : 'mac', // the virtual monitor
       sound: bool(pcs.sound, false), // the screen's sound in the same session
       input: bool(pcs.input, true), // the Mac's mouse and keyboard drive this PC
       multitouch: pcs.multitouch === true, // a viewer's fingers stay real touch with several screens, where the desktop may put them on the wrong one (#573)
       codec: pcs.codec === 'h265' ? 'h265' : 'h264', // Encoder (shared/screencodec.js)
+      webrtc: bool(pcs.webrtc, false), // TwinDesk 4: ours goes through WebRTC, not TdStream
       remote: bool(pcs.remote, true), // The viewer may start/stop and switch it (screen.ctl)
       stopOnDrop: bool(pcs.stopOnDrop, false), // Multi-device: a device that disconnects is no longer shared to; off, it goes on when it's back
     },
@@ -267,6 +271,8 @@ function normalize(s) {
       // Mirroring over wireless debugging: past adbd straight over the Wi-Fi (scrcpy.js), and the
       // encoder's low-latency profile.
       direct: bool(ph.direct, false),
+      engine: ph.engine === 'scrcpy' ? 'scrcpy' : 'own', // TwinDesk 4: who sends the phone's screen: 'own' the phone's TwinDesk, or 'scrcpy'
+      fps: [30, 120].includes(ph.fps) ? ph.fps : 60, // TwinDesk 4: pictures a second of the phone's screen and apps
       lowLatency: bool(ph.lowLatency, false),
       manageApps: Array.isArray(ph.manageApps) ? ph.manageApps.filter((x) => typeof x === 'string' && x && x.length <= 100).slice(-32) : [], // the phones whose apps may be managed here (shared/phoneapps.js)
     },
@@ -295,7 +301,7 @@ function normalize(s) {
     setup: { skipped: Array.isArray(setup.skipped) ? setup.skipped.filter((x) => typeof x === 'string').slice(0, 10) : [], done: bool(setup.done, Array.isArray(setup.skipped) && setup.skipped.length > 0) },
     // overview: what Overview shows (General › Overview); chats: Messages' chat apps; language: the UI's ('' = the system's).
     ui: { tab: OLD_TABS[ui.tab] || (TABS.includes(ui.tab) || PLUGIN_TAB.test(ui.tab) ? ui.tab : 'overview'), overview: overviewParts(ui.overview), chats: bool(ui.chats, false), language: savedLanguage(ui.language),
-      style: Look.style(ui.style), theme: Look.theme(ui.theme), accent: Look.accent(ui.accent), themeAccent: Look.themeAccent(ui.themeAccent), backdrop: Look.backdrop(ui.backdrop), tray: Look.tray(ui.tray), logo: Look.logo(ui.logo) }, // General › Appearance (shared/look.js)
+      style: Look.style(ui.style), theme: Look.theme(ui.theme), accent: Look.accent(ui.accent), themeAccent: Look.themeAccent(ui.themeAccent), backdrop: Look.backdrop(ui.backdrop), tray: Look.tray(ui.tray), logo: Look.logo(ui.logo), brand: Look.brand(ui.brand) }, // General › Appearance (shared/look.js)
     windows: s.windows && typeof s.windows === 'object' ? s.windows : {},
     modules: require('../shared/modules.js').normalize(s.modules), // General › Modules
     deckOff: s.deckOff === true, // the Deck page's switch

@@ -1,0 +1,79 @@
+name: Release
+
+# A release in three steps, by hand (Actions › Release › Run workflow):
+#   files      a draft with docs/release-<version>.md as its notes; every installer is built, tried over the last release's and put on it
+#   title      the draft's title is changed, and nothing else of it
+#   notes      the draft's notes become docs/release-<version>.md's, and nothing else of it
+#   checksums  once they're all there: SHA256SUMS.txt
+#   publish    the draft as it is, if its files are still those of the checksums; winget hears of it (a release published by a
+#              workflow starts no other by itself)
+#   draft      a published one goes back to a draft, with its files and notes; the one before is the latest again
+#   delete     a release that a newer one took the place of goes, with its files; its tag stays
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release (e.g. v4.0.0)
+        required: true
+        default: v4.0.0
+      title:
+        description: Its title (for files and title)
+        required: false
+        default: 'TwinDesk 4: fully native, with the lowest latency'
+      step:
+        description: files first, checksums when every file is there, then publish
+        type: choice
+        options: [files, title, notes, checksums, publish, draft, delete]
+        default: files
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      TITLE: ${{ inputs.title }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: inputs.step == 'files'
+        run: |
+          notes="docs/release-${TAG#v}.md"; test -f "$notes"
+          if draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "$TAG is published already"; exit 1; }
+            echo "the draft is there: its title and notes stay as they are"
+          else
+            gh release create "$TAG" --draft --target main --title "$TITLE" --notes-file "$notes"
+          fi
+          for w in packages.yml packages-linux.yml build-ios.yml; do gh workflow run "$w" --ref main -f tag="$TAG"; done
+      - if: inputs.step == 'title'
+        run: gh release edit "$TAG" --title "$TITLE"
+      - if: inputs.step == 'notes'
+        run: |
+          [ "$(gh release view "$TAG" --json isDraft -q .isDraft)" = true ] || { echo "$TAG is no draft"; exit 1; }
+          gh release edit "$TAG" --notes-file "docs/release-${TAG#v}.md"
+      - if: inputs.step == 'checksums'
+        run: |
+          v=${TAG#v}; mkdir files; gh release download "$TAG" -D files; rm -f files/SHA256SUMS.txt
+          # every file the notes link to
+          grep -oE "releases/download/$TAG/[^)\" ]+" "docs/release-$v.md" | sed 's|.*/||' | sort -u | grep -v SHA256SUMS > want
+          cd files; for f in $(cat ../want); do [ -f "$f" ] || { echo "not there yet: $f"; bad=1; }; done; [ -z "$bad" ]
+          sha256sum * > ../SHA256SUMS.txt; cat ../SHA256SUMS.txt; gh release upload "$TAG" ../SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
+      - if: inputs.step == 'publish'
+        run: |
+          [ "$(gh release view "$TAG" --json isDraft -q .isDraft)" = true ] || { echo "$TAG is no draft"; exit 1; }
+          mkdir files; gh release download "$TAG" -D files; cd files
+          sha256sum --strict -c SHA256SUMS.txt
+          [ "$(ls | grep -vc SHA256SUMS)" = "$(wc -l < SHA256SUMS.txt)" ] || { echo "a file came after the checksums"; exit 1; }
+          cd ..; gh release edit "$TAG" --draft=false --latest
+          gh workflow run winget.yml --ref main -f tag="$TAG"
+      - if: inputs.step == 'draft'
+        run: gh release edit "$TAG" --draft
+      - if: inputs.step == 'delete'
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name)
+          [ "$TAG" != "$latest" ] && [ "$(printf '%s\n' "$TAG" "$latest" | sort -V | tail -1)" = "$latest" ] || { echo "$TAG isn't older than the latest, $latest"; exit 1; }
+          gh release delete "$TAG" --yes

@@ -1,0 +1,325 @@
+name: TwinDesk 4 installers
+# TwinDesk 4 as people install it: each goes over the TwinDesk they have (same id, same signature, same settings).
+# The files end up in the run's artifacts; releases are put together by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to put the files on (e.g. v4.0.0, a draft). Empty = run artifacts only.
+        required: false
+        default: ''
+      arm_from:
+        description: Only try Windows on ARM, with the files of this run (its number).
+        required: false
+        default: ''
+      windows_only:
+        description: Only the Windows files; the Mac's and the phones' stay as they are.
+        type: boolean
+        default: false
+      mac_only:
+        description: Only the Mac's files; the others stay as they are.
+        type: boolean
+        default: false
+      android_only:
+        description: Only the Android files; the others stay as they are.
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['core/**', 'windows/**', 'android/app/**', 'shared/**', 'web/**', 'windows-helper/**', '.github/workflows/packages.yml', '!core/*/linux/**']
+permissions:
+  contents: write
+  actions: read
+env:
+  VERSION: 4.0.2
+  TWINDESK_VERSION: 4.0.2
+  OLD: v3.6.5
+jobs:
+  windows:
+    if: ${{ !inputs.arm_from && !inputs.android_only && !inputs.mac_only }}
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: rustup target add aarch64-pc-windows-msvc
+      - name: The window, the screen and the engine
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" x64
+          call core\shell\build-windows.cmd || exit /b 1
+          call core\screen\build-windows.cmd || exit /b 1
+          call core\engine\test\build-windows.cmd engine || exit /b 1
+      - name: The installer
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force windows/dist | Out-Null
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile windows/dist/MicrosoftEdgeWebview2Setup.exe
+          $s = Get-AuthenticodeSignature windows/dist/MicrosoftEdgeWebview2Setup.exe
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'not Microsoft''s' }
+          if (!$env:WIN_CSC_LINK) { Remove-Item Env:WIN_CSC_LINK, Env:WIN_CSC_KEY_PASSWORD -ErrorAction SilentlyContinue }
+          cd windows; npm install --no-audit --no-fund; if ($LASTEXITCODE) { exit 1 }
+          cmd /c ..\windows-helper\build.cmd; if ($LASTEXITCODE) { exit 1 }
+          node installer/build.js release x64 arm64; if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem dist/*.exe | Format-Table Name, Length
+          Copy-Item ../core/engine/out/twindesk-engine.map dist/
+      - uses: actions/upload-artifact@v4
+        with: { name: TwinDesk-4-Windows-Installer, path: windows/dist/TwinDesk-Setup-*.exe, if-no-files-found: error }
+      - name: The Pro installer
+        shell: pwsh
+        env:
+          TWINDESK_EDITION: full-kvm
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if (!$env:WIN_CSC_LINK) { Remove-Item Env:WIN_CSC_LINK, Env:WIN_CSC_KEY_PASSWORD -ErrorAction SilentlyContinue }
+          cd windows; node installer/build.js release x64 arm64; if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: TwinDesk-4-Windows-Pro-Installer, path: windows/dist/TwinDesk-FullKVM-Setup-*.exe, if-no-files-found: error }
+      - name: TwinDesk Portable
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if (!$env:WIN_CSC_LINK) { Remove-Item Env:WIN_CSC_LINK, Env:WIN_CSC_KEY_PASSWORD -ErrorAction SilentlyContinue }
+          cd windows; node installer/build.js release portable x64 arm64; if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem dist/*.exe | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with: { name: TwinDesk-4-Windows-Portable, path: windows/dist/TwinDesk-Portable-*.exe, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4 # names a crash report's offset (core/engine/test/where.js)
+        with: { name: engine-map, path: windows/dist/twindesk-engine.map }
+      - name: Files dragged and thrown to the edge
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: node windows-helper/test/edge-drag.js
+      - name: Over the TwinDesk people have
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download $env:OLD -p "TwinDesk-Setup-$($env:OLD.Substring(1)).exe" -D old
+          core/shell/test/installer.ps1 (Resolve-Path "windows/dist/TwinDesk-Setup-$env:VERSION.exe") (Resolve-Path "old/TwinDesk-Setup-$($env:OLD.Substring(1)).exe") $env:VERSION
+      - name: TwinDesk Portable, tried
+        shell: pwsh
+        run: core/shell/test/portable.ps1 (Resolve-Path "windows/dist/TwinDesk-Portable-$env:VERSION.exe") $env:VERSION
+      - name: Onto the release
+        if: inputs.tag != ''
+        env: { GH_TOKEN: '${{ github.token }}' }
+        shell: bash
+        run: gh release upload "${{ inputs.tag }}" windows/dist/TwinDesk-*.exe --clobber
+  # Windows on ARM: the ARM files over the ARM ones people have.
+  windows-arm:
+    needs: windows
+    if: ${{ !cancelled() && (needs.windows.result == 'success' || inputs.arm_from) }}
+    strategy:
+      fail-fast: false
+      matrix: { kind: [TwinDesk, TwinDesk-FullKVM, TwinDesk-Portable] }
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'TwinDesk-4-Windows-*', merge-multiple: true, path: new, run-id: '${{ inputs.arm_from || github.run_id }}', github-token: '${{ github.token }}' }
+      - shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $v = $env:OLD.Substring(1); $k = '${{ matrix.kind }}'
+          if ($k -eq 'TwinDesk-Portable') { core/shell/test/portable.ps1 (Resolve-Path "new/$k-$env:VERSION-arm64.exe") $env:VERSION; return }
+          gh release download $env:OLD -p "$k-Setup-$v-arm64.exe" -D old
+          core/shell/test/installer.ps1 (Resolve-Path "new/$k-Setup-$env:VERSION-arm64.exe") (Resolve-Path "old/$k-Setup-$v-arm64.exe") $env:VERSION
+  # And on Windows 11's generation, where more of it runs (the right-click menu is a package there), with one device and with several.
+  windows-11:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: TwinDesk-4-Windows-Installer, path: new }
+      - shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download $env:OLD -p "TwinDesk-Setup-$($env:OLD.Substring(1)).exe" -D old
+          $a = (Resolve-Path "new/TwinDesk-Setup-$env:VERSION.exe"), (Resolve-Path "old/TwinDesk-Setup-$($env:OLD.Substring(1)).exe"), $env:VERSION
+          core/shell/test/installer.ps1 @a
+          '{"on":true}' | Set-Content "$env:APPDATA/MacShare/multi.json"
+          core/shell/test/installer.ps1 @a
+          Get-Content "$env:APPDATA/MacShare/logs/TwinDesk.log" -Tail 60
+  windows-pro:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: TwinDesk-4-Windows-Pro-Installer, path: new }
+      - shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $v = $env:OLD.Substring(1); gh release download $env:OLD -p "TwinDesk-FullKVM-Setup-$v.exe" -D old
+          core/shell/test/installer.ps1 (Resolve-Path "new/TwinDesk-FullKVM-Setup-$env:VERSION.exe") (Resolve-Path "old/TwinDesk-FullKVM-Setup-$v.exe") $env:VERSION
+          core/shell/test/installer-pro.ps1 (Resolve-Path "new/TwinDesk-FullKVM-Setup-$env:VERSION.exe") (Resolve-Path "old/TwinDesk-FullKVM-Setup-$v.exe")
+  android:
+    if: ${{ !inputs.arm_from && !inputs.windows_only && !inputs.mac_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      # The key people's TwinDesk is signed with, as in build-android.yml: only then it installs over theirs.
+      - name: Signing key
+        env: { KEYSTORE: '${{ secrets.ANDROID_KEYSTORE }}' }
+        run: |
+          if [ -z "$KEYSTORE" ]; then echo "::error::No ANDROID_KEYSTORE secret: it wouldn't go over the installed one"; exit 1; fi
+          mkdir -p ~/.android; echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+      - run: core/screen/android/build-rust.sh
+      - run: |
+          cd android && ./gradlew --no-daemon -q -PappVersion=$VERSION assembleStandardRelease assembleFullRelease && mkdir -p dist
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk dist/TwinDesk-$VERSION.apk
+          cp app/build/outputs/apk/full/release/app-full-release.apk dist/TwinDesk-$VERSION-full.apk
+      # TwinDesk TV: its own small app, from the phone app's protocol and pages.
+      - run: cd android-tv && ./gradlew --no-daemon -q assembleRelease && cp app/build/outputs/apk/release/app-release.apk ../android/dist/TwinDesk-TV-$VERSION.apk
+      - name: The same app and the same signature as the released one, and newer
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download $OLD -p "TwinDesk-${OLD#v}.apk" -p "TwinDesk-${OLD#v}-full.apk" -p "TwinDesk-TV-${OLD#v}.apk" -D old
+          t=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          who() { "$t/apksigner" verify --print-certs "$1" | grep -m1 'SHA-256'; }
+          IFS=. read -r x y z <<< "$VERSION"; code=$((x * 10000 + y * 100 + z))
+          for k in "" -full; do
+            a=old/TwinDesk-${OLD#v}$k.apk b=android/dist/TwinDesk-$VERSION$k.apk
+            [ "$(who $a)" = "$(who $b)" ] || { echo "another signature"; exit 1; }
+            "$t/aapt2" dump badging $b | grep -m1 "^package: name='com.twindesk.android' versionCode='$code' versionName='$VERSION'"
+            unzip -l $b | grep '\.so$'
+          done
+          [ "$(who old/TwinDesk-TV-${OLD#v}.apk)" = "$(who android/dist/TwinDesk-TV-$VERSION.apk)" ] || { echo "another signature: TV"; exit 1; }
+          "$t/aapt2" dump badging android/dist/TwinDesk-TV-$VERSION.apk | grep -m1 "versionCode='$code' versionName='$VERSION'"
+      - uses: actions/upload-artifact@v4
+        with: { name: TwinDesk-4-Android, path: android/dist/TwinDesk-*.apk, if-no-files-found: error }
+      - name: Onto the release
+        if: inputs.tag != ''
+        env: { GH_TOKEN: '${{ github.token }}' }
+        shell: bash
+        run: gh release upload "${{ inputs.tag }}" android/dist/TwinDesk-*.apk --clobber
+  # The disk images, one on a Mac of each kind: signed as the one people have, and put over it. By hand only: Macs are few.
+  mac:
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.arm_from && !inputs.windows_only && !inputs.android_only }}
+    env: { TAG: '${{ inputs.tag }}' }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: arm64 }
+          - { os: macos-15-intel, name: x64_Intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.x' }
+      - name: Configure Developer ID certificate (if secret provided)
+        id: signing-setup
+        env:
+          DEVELOPER_ID_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -n "$DEVELOPER_ID_CERTIFICATE_BASE64" ]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/twindesk-signing.keychain-db"
+            KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+            CERT_PATH="${RUNNER_TEMP}/certificate.p12"
+
+            echo "$DEVELOPER_ID_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+            existing_keychains=()
+            while IFS= read -r kc; do
+              existing_keychains+=("${kc//\"/}")
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "$KEYCHAIN_PATH" "${existing_keychains[@]}"
+
+            security import "$CERT_PATH" \
+              -k "$KEYCHAIN_PATH" \
+              -P "${DEVELOPER_ID_CERTIFICATE_PASSWORD:-}" \
+              -T /usr/bin/codesign \
+              -T /usr/bin/security
+            security set-key-partition-list \
+              -S apple-tool:,apple:,codesign: \
+              -s \
+              -k "$KEYCHAIN_PASSWORD" \
+              "$KEYCHAIN_PATH"
+
+            ID="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/Developer ID Application/ && !id {id=$2} END {print id}')"
+            rm -f "$CERT_PATH"
+            if [ -n "$ID" ]; then
+              echo "MAC_IDENTITY=$ID" >> "$GITHUB_ENV"
+              echo "SIGNING_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+              echo "Configured Developer ID signing identity: $ID"
+            fi
+          fi
+          if [ -z "$ID" ]; then
+            echo "::notice title=Not notarized::No Developer ID certificate: this build is signed with TwinDesk's own certificate, not notarized. Gatekeeper asks once (or brew install --cask inukaasith/twindesk/twindesk clears it)."
+          fi
+
+      # TwinDesk's own certificate (mac/scripts/signing-identity.sh), the same one every release is signed
+      # with, so people's permissions carry over the update. Without the secret the script makes a new
+      # one for this run: fine to try, not to release. MAC_SIGNING_P12: the .p12 in base64.
+      - name: TwinDesk's own certificate
+        if: env.MAC_IDENTITY == ''
+        env:
+          P12: ${{ secrets.MAC_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_SIGNING_P12_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            [ -z "$TAG" ] || { echo "::error::No MAC_SIGNING_P12 secret: a release needs the certificate the others are signed with"; exit 1; }
+            echo "::warning::No MAC_SIGNING_P12 secret: signed with a certificate of this run's own"
+            exit 0
+          fi
+          DIR="$HOME/.twindesk-signing"; KC="$DIR/signing.keychain-db"; PW=twindesk # as signing-identity.sh has them
+          mkdir -p "$DIR"; chmod 700 "$DIR"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/own.p12"
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          security import "$RUNNER_TEMP/own.p12" -f pkcs12 -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/own.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PW" "$KC" >/dev/null
+          sh mac/scripts/signing-identity.sh # fails when the certificate in it isn't TwinDesk's
+          echo "OWN_CERTIFICATE=1" >> "$GITHUB_ENV"
+
+      - run: core/build-app-mac.sh
+        env:
+          MAC_IDENTITY: ${{ env.MAC_IDENTITY || secrets.MAC_IDENTITY }}
+      - name: The disk image
+        env:
+          MAC_IDENTITY: ${{ env.MAC_IDENTITY || secrets.MAC_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for h in twindesk-ios-signer twindesk-ios-control; do [ -n "$(find core/shell/out/TwinDesk.app -type f -name $h)" ] || { echo "::error::No $h"; exit 1; }; done
+          mkdir -p mac/dist && ditto core/shell/out/TwinDesk.app mac/dist/TwinDesk.app && cp shared/icon/teindesk-dark.icns mac/dist/TwinDesk.icns
+          V=$(plutil -extract version raw mac/package.json); echo "V=$V" >> "$GITHUB_ENV"
+          mac/build-dmg.sh "TwinDesk-$V-${{ matrix.name }}.dmg"
+      - name: Over the TwinDesk people have
+        timeout-minutes: 10
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download $OLD -p "TwinDesk-${OLD#v}-${{ matrix.name }}.dmg" -D old
+          SAME=$OWN_CERTIFICATE core/test/package-over-mac.sh mac/dist/TwinDesk-$V-${{ matrix.name }}.dmg old/*.dmg $V "$RUNNER_TEMP/seen"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'seen-${{ matrix.name }}', path: '${{ runner.temp }}/seen', if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v4
+        with: { name: 'TwinDesk-4-Mac-${{ matrix.name }}', path: 'mac/dist/*.dmg', if-no-files-found: error }
+      - name: Onto the release
+        if: inputs.tag != ''
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release upload "$TAG" mac/dist/*.dmg --clobber

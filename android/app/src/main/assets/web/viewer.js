@@ -28,6 +28,14 @@
   const overlay = document.getElementById('overlay');
   const pointerCue = document.getElementById('pointer-cue');
   const kbd = document.getElementById('kbd');
+  let keysBar = null, keysBottom = 0; // made when first wanted, as is the on-screen mouse
+  let mouse = null, mouseTip = null;
+  const keysDown = new Map(); // the keys bar's modifiers that are down -> 'once' or 'stays'
+  let autoKeyboard = false; // opts.autoKeyboard: the soft keyboard comes up for a text field there
+  let asked = 0;
+  let repeating = false; // a key of the bar is held: its modifiers stay for all of it
+  let mouseOn = false; // opts.mouse
+  let mac = false; // opts.mac: a Mac's names on the keys
   document.addEventListener('visibilitychange', () => { if (document.hidden) hidePointerCue(); });
   window.addEventListener('blur', hidePointerCue);
   window.addEventListener('resize', hidePointerCue);
@@ -40,12 +48,21 @@
   document.documentElement.dir = lang === 'he' || lang === 'ar' || lang === 'fa' ? 'rtl' : 'ltr';
   const t = (text, vars = {}) => (typeof TD.tr === 'function' ? TD.tr(text, JSON.stringify(vars))
     : text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)));
-  const send = (m) => TD.send(JSON.stringify(m));
+  const send = (m) => {
+    if (m.t === 'in.kd' && keysDown.size) m.mods = (m.mods || 0) | barMods();
+    TD.send(JSON.stringify(m));
+    if (m.t === 'in.mu' && !m.pen) clicked(m);
+    else if (m.t === 'in.ku' && !MODS[m.code] && !repeating) usedMods();
+  };
   // in.mm straight to the socket (WebHost's TD.move; TD.moveCh for an extra screen ch): no object or JSON per pointer event.
-  const sendAt = (ch, x, y) => {
+  const sendMove = (ch, x, y) => {
     if (!ch && typeof TD.move === 'function') TD.move(2, x, y, false);
     else if (ch && typeof TD.moveCh === 'function') TD.moveCh(2, x, y, false, ch);
     else send(ch ? { t: 'in.mm', x, y, ch } : { t: 'in.mm', x, y });
+  };
+  const sendAt = (ch, x, y) => {
+    sendMove(ch, x, y);
+    if (mouseOn) { const c = cursorOf(ch); c.x = x; c.y = y; placeMouse(); } // the on-screen mouse goes along
   };
   // A message to one screen of the computer: ch 0 is the shared screen there always was, an extra
   // monitor (shared/screen-ch.js) is ch 1…3 and carries ch on every message it sends.
@@ -103,6 +120,84 @@
   }
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
   const supportsViewGestures = () => !!detail || (touchpadZoom && touchMode === 'pad');
+
+  // TdStream (TdPicture.kt): the app draws the pictures itself, under this page, and all the rest here stays: touch, pen, zoom,
+  // what's said over them. Where it does, <video> and its connection only say what the app tells of the picture. Each screen of
+  // the computer has its own, and goes this way or through WebRTC by itself.
+  const unders = new Map(); // ch -> {w, h, stats}
+  const px = (v) => v * (window.devicePixelRatio || 1); // the app counts the screen's own pixels
+  const placeUnder = (ch, st) => {
+    if (!unders.has(ch)) return;
+    if (ch) TD.placeCh(ch, px(st.panX), px(st.panY), st.zoom); else TD.place(px(st.panX), px(st.panY), st.zoom);
+  };
+  function seenUnder(v, ch) {
+    if (typeof TD.place !== 'function') return;
+    const own = (name) => Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, name) || Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name);
+    const say = (name, what) => { const d = own(name); Object.defineProperty(v, name, { get: () => (unders.has(ch) ? what(unders.get(ch)) : d.get.call(v)), set: (x) => { if (d.set) d.set.call(v, x); } }); };
+    say('videoWidth', (u) => u.w);
+    say('videoHeight', (u) => u.h);
+    say('srcObject', (u) => u.stream);
+    say('paused', (u) => !u.w);
+    say('readyState', (u) => (u.w ? 4 : 0));
+    const next = v.requestVideoFrameCallback;
+    v.requestVideoFrameCallback = (fn) => {
+      const u = unders.get(ch);
+      return u ? setTimeout(() => { if (unders.get(ch) === u && u.w) fn(); }, 0) : next ? next.call(v, fn) : requestAnimationFrame(fn);
+    };
+  }
+  seenUnder(video, 0);
+  const underNow = () => document.documentElement.classList.toggle('under', [...unders.values()].some((u) => u.w)); // the page is see-through
+
+  // The picture of screen ch comes this way: what stands for its connection.
+  function takeUnder(ch) {
+    const mine = { w: 0, h: 0, stats: new Map(), stream: {} };
+    unders.set(ch, mine);
+    return [mine, {
+      connectionState: 'connected',
+      getStats: async () => mine.stats,
+      getReceivers: () => [],
+      close() {
+        if (unders.get(ch) !== mine) return;
+        unders.delete(ch);
+        const v = videoOf(ch);
+        if (v) v.classList.remove('under');
+        underNow();
+      },
+    }];
+  }
+
+  function onUnder(msg) {
+    if (viewGestures) cancelInput();
+    closePc();
+    const [mine, line] = takeUnder(0);
+    pc = line;
+    session = msg.session;
+    streamAudio = msg.audio === true;
+    applyAudio();
+    viewGestures = supportsViewGestures();
+    viewerGeneration = msg.viewerGeneration || 0;
+    videoOwner = { pc, stream: mine.stream, generation: viewerGeneration, session };
+    setOverlay(t('Connecting to {name}…', { name }));
+  }
+
+  // Another monitor of the computer, the same way.
+  function onExtraUnder(ch, msg) {
+    const ex = ensureExtra(ch);
+    if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
+    ex.pc = takeUnder(ch)[1];
+    ex.session = msg.session;
+    ex.pending = ex.stream = null;
+  }
+
+  function underSize(ch, msg) {
+    const u = unders.get(ch), v = videoOf(ch);
+    const first = !u.w;
+    u.w = msg.w;
+    u.h = msg.h;
+    v.classList.add('under');
+    underNow();
+    v.dispatchEvent(new Event(first ? 'playing' : 'resize'));
+  }
 
   function cancelDetail() {
     clearTimeout(detailTimer);
@@ -218,10 +313,14 @@
     st.panY = Math.max(-dy, Math.min(dy, st.panY));
     if (!extras.size) {
       video.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+      placeUnder(0, st);
+      placeMouse();
       return;
     }
     fitVideo(ch);
     v.style.transform = `translate(${st.panX}px, ${st.panY}px) scale(${st.zoom})`;
+    placeUnder(ch, st);
+    if (ch === activeCh) placeMouse();
   }
   // The <video> is exactly its picture (no letterbox in it), so its corners can be rounded.
   function fitVideo(ch) {
@@ -235,9 +334,12 @@
   }
   window.addEventListener('resize', () => { if (viewGestures || peek) cancelViewTouch(); if (extras.size) layoutPanes(false); applyViewport(); scheduleDetail(); });
 
-  function setOverlay(t) {
-    overlay.textContent = t || '';
-    overlay.classList.toggle('hidden', !t);
+  function setOverlay(text) {
+    overlay.textContent = text || '';
+    overlay.classList.toggle('hidden', !text);
+    const by = document.getElementById('by'); // this app takes TdStream, and it isn't WebRTC that's connecting
+    by.hidden = !text || typeof TD.place !== 'function' || (!!pc && !unders.has(0));
+    if (!by.hidden) by.firstChild.textContent = t('Powered by');
   }
 
   // ---- several screens of the computer (shared/screen-ch.js: extras ch 1…3) ----
@@ -357,6 +459,7 @@
     const v = videoEl || (ch === 0 ? video : (extras.get(ch) || {}).video || null);
     if (v && v.parentNode === p) { try { p.removeChild(v); } catch (_) {} }
     if (p.parentNode) { try { p.parentNode.removeChild(p); } catch (_) {} }
+    if (typeof TD.pane === 'function') TD.pane(ch, 0, 0, 0, 0, 1, 1, false); // it fills the page again, or is gone
   }
   // ---- the focus view (like the split view of foldables: one large, the next peeking in) ----
   let PEEK = 0.1; // of the long side (opts.peek: 5, 10 or 15 %)
@@ -393,10 +496,19 @@
     }
     return { x: g.portrait ? 0 : off, y: g.portrait ? off : 0, w: g.w, h: g.h, s, o: k === i ? 1 : PEEK_DIM };
   }
-  const writePane = (p, a) => {
+  // Said to the app as well: what it draws under a pane moves with it, along the same curve (TdPictures.pane).
+  const tellPane = (ch, a, slide) => { if (typeof TD.pane === 'function') TD.pane(ch, px(a.x), px(a.y), px(a.w), px(a.h), a.s, a.o, slide); };
+  const writePane = (ch, p, a, slide) => {
     p.style.transform = `translate(${a.x}px, ${a.y}px) scale(${a.s})`;
     p.style.opacity = String(a.o);
+    tellPane(ch, a, slide);
   };
+  function dimPane(ch, o) {
+    const p = paneEls.get(ch), a = paneAt.get(ch);
+    if (!p) return;
+    p.style.opacity = String(o);
+    if (a) tellPane(ch, { ...a, o }, false);
+  }
   function movePane(ch, to, animate) {
     const p = paneEls.get(ch);
     if (!p) return;
@@ -408,12 +520,13 @@
       p.style.width = to.w + 'px'; p.style.height = to.h + 'px';
       if (was && animate) { // a new size: start from where the picture was, as large as it was
         const k = pictureIn(ch, was.w, was.h).w * was.s / pictureIn(ch, to.w, to.h).w;
-        writePane(p, { x: was.x + (was.w - to.w) / 2, y: was.y + (was.h - to.h) / 2, s: k, o: was.o });
+        writePane(ch, p, { w: to.w, h: to.h, x: was.x + (was.w - to.w) / 2, y: was.y + (was.h - to.h) / 2, s: k, o: was.o }, false);
         void p.offsetWidth;
       }
     }
-    p.style.transition = was && animate && !still() ? SLIDE : 'none';
-    writePane(p, to);
+    const slide = !!(was && animate && !still());
+    p.style.transition = slide ? SLIDE : 'none';
+    writePane(ch, p, to, slide);
   }
   function focusOn(ch) {
     if (ch === activeCh) return;
@@ -439,8 +552,7 @@
     const at = g.portrait ? e.clientY : e.clientX;
     peek = { id: e.pointerId, ch, live, g, i, k, from: at, at, t: performance.now(), v: 0, p: 0, moved: false,
       travel: focusPlace(live, g, k, k)[axis] - focusPlace(live, g, i, k)[axis] };
-    const el = paneEls.get(ch);
-    if (el) el.style.opacity = '0.85'; // it answers the touch at once
+    dimPane(ch, 0.85); // it answers the touch at once
     tellLight(); // full quality from the touch on
   }
   function peekMove(e) {
@@ -462,8 +574,7 @@
     const d = peek;
     if (!d) return;
     peek = null;
-    const el = paneEls.get(d.ch);
-    if (el) el.style.opacity = String((paneAt.get(d.ch) || { o: PEEK_DIM }).o);
+    dimPane(d.ch, (paneAt.get(d.ch) || { o: PEEK_DIM }).o);
     if (go && paneEls.has(d.ch)) { focusOn(d.ch); TD.haptic(); }
     layoutPanes();
   }
@@ -638,6 +749,7 @@
     if (viewMode === 'focus') layoutPanes(); // the screens slide
     else markActive();
     hidePointerCue();
+    placeMouse();
   }
   function setViewMode(mode) {
     if (mode === viewMode) return;
@@ -660,6 +772,7 @@
       v.setAttribute('disablepictureinpicture', '');
       v.setAttribute('poster', 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
     }
+    seenUnder(v, ch);
     ex = { ch, state: null, info: null, pc: null, session: null, pending: null, stream: null, video: v };
     extras.set(ch, ex);
     v.addEventListener('playing', () => layoutPanes());
@@ -670,10 +783,10 @@
   function closeExtra(ch) {
     const ex = extras.get(ch);
     if (!ex) return;
+    if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
     dropPane(ch);
     views.delete(ch);
     extras.delete(ch);
-    if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
     try { ex.video.srcObject = null; } catch (_) {}
     if (ex.video.parentNode) ex.video.parentNode.removeChild(ex.video);
     const lab = extraUi.labels.get(ch);
@@ -686,9 +799,9 @@
   function closeExtras() {
     for (const ch of [...extras.keys()]) {
       const ex = extras.get(ch);
+      if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
       dropPane(ch);
       views.delete(ch);
-      if (ex.pc) { try { ex.pc.close(); } catch (_) {} }
       try { ex.video.srcObject = null; } catch (_) {}
       if (ex.video.parentNode) ex.video.parentNode.removeChild(ex.video);
       extras.delete(ch);
@@ -716,6 +829,12 @@
         break;
       }
       case 'rtc.offer': onExtraOffer(ch, msg); break;
+      case 'tds.offer': onExtraUnder(ch, msg); break;
+      case 'tds.size': {
+        const ex = extras.get(ch);
+        if (ex && unders.has(ch) && msg.session === ex.session) underSize(ch, msg);
+        break;
+      }
       case 'rtc.ice': {
         const ex = extras.get(ch);
         if (!ex || !ex.pc || msg.session !== ex.session || !msg.candidate) break;
@@ -723,6 +842,7 @@
         else ex.pc.addIceCandidate(msg.candidate).catch(() => {});
         break;
       }
+      case 'tds.lost': // it comes through WebRTC now
       case 'stream.stop': { // a setting changed there: it starts again at once, in the same place (gone for good: screen.state off)
         const ex = extras.get(ch);
         if (ex && ex.pc && (msg.session == null || msg.session === ex.session)) { try { ex.pc.close(); } catch (_) {} ex.pc = null; }
@@ -843,6 +963,7 @@
 
   function applyAudio() {
     audio.muted = !sound || !streamAudio;
+    if (typeof TD.sound === 'function') TD.sound(unders.has(0) && !audio.muted); // the app plays what comes through TdStream
     if (audio.srcObject && !audio.muted) audio.play().catch(() => {});
   }
 
@@ -998,6 +1119,20 @@
       case 'rtc.offer':
         setOverlay(t('Waiting for {name}…', { name }));
         onOffer(msg); break;
+      case 'tds.offer':
+        onUnder(msg); break;
+      case 'tds.size':
+        if (unders.has(0) && msg.session === session) underSize(0, msg);
+        break;
+      case 'tds.stats':
+        if (unders.has(0) && msg.session === session) unders.get(0).stats = new Map([['v', { id: 'v', type: 'inbound-rtp', kind: 'video', timestamp: msg.at, framesDecoded: msg.pictures, framesDropped: msg.refused, bytesReceived: msg.bytes }]]);
+        break;
+      case 'tds.lost':
+        if (!unders.has(0) || msg.session !== session) break;
+        if (viewGestures) cancelInput();
+        closePc();
+        setOverlay(t('Reconnecting…'));
+        break;
       case 'rtc.ice':
         if (!pc || msg.session !== session || !msg.candidate) break;
         if (pending) pending.push(msg.candidate);
@@ -1010,6 +1145,7 @@
         break;
       case 'viewer.input':
         inputAllowsCue = msg.on === true;
+        placeMouse();
         if (!inputAllowsCue) hidePointerCue();
         break;
       case 'screen.state': {
@@ -1017,6 +1153,7 @@
         const wasDirect = real();
         if ('touch' in msg) realTouch = msg.touch === true;
         shareAllowsCue = msg.on === true;
+        placeMouse();
         if (!shareAllowsCue) hidePointerCue();
         if (viewGestures && !wasDirect && real()) resetLocalZoom();
         if (msg.on === false) { reportVideo(false); if (extras.size) closeExtras(); }
@@ -1051,11 +1188,22 @@
         penFast = msg.penFast === true;
         penPace.flush();
         ink.set(msg.ink !== false);
+        autoKeyboard = msg.autoKeyboard === true;
+        mac = msg.mac === true;
+        nameKeys();
+        mouseOn = msg.mouse === true;
+        placeMouse();
         document.body.classList.toggle('pad', touchMode === 'pad');
         applyAudio();
         if (pc) for (const r of pc.getReceivers()) if (r.track.kind === 'video') pace(r);
         break;
       }
+      case 'bottom': // the soft keyboard covers this much of the page
+        keysBottom = Math.max(0, Number(msg.px) || 0);
+        if (keysBar) keysBar.style.bottom = `${keysBottom}px`;
+        placeMouse();
+        break;
+      case 'keys': showKeys(msg.on === true); break;
       case 'keyboard':
         if (msg.on) { kbd.value = ''; sent = ''; kbd.focus(); } else kbd.blur();
         break;
@@ -1236,6 +1384,7 @@
   function tcUp(e) {
     if (!slots.delete(e.pointerId)) return;
     tcSend();
+    if (!slots.size) clicked({});
   }
   const real = () => realTouch && touchMode === 'direct';
 
@@ -1435,6 +1584,25 @@
     sendOn(one.ch, { t: 'in.mu', x: c.x, y: c.y, b: B.RIGHT });
   }
   const PUSH = 36; // px past the edge
+  // The pointer of screen ch on by dx, dy (of its picture, drawn at r): the screen it's on then. held.push: how far past the edge so far.
+  function movePointer(held, ch, dx, dy, r) {
+    const cur = cursorOf(ch), nx = cur.x + dx, ny = cur.y + dy;
+    let next = null;
+    // Several screens: past the edge of this screen the pointer carries on into the one next to it.
+    // So does what it drags: the button stays down on the computer, which has one pointer for all its screens.
+    if (extras.size && (nx < 0 || nx > 1 || ny < 0 || ny > 1)) {
+      const crossed = crossChannel(ch, nx, ny);
+      // In the focus view that slides the screens, so it takes a push, not a touch of the edge.
+      held.push = (held.push || 0) + Math.hypot((nx - clamp01(nx)) * r.w, (ny - clamp01(ny)) * r.h);
+      if (crossed && (viewMode !== 'focus' || held.push > PUSH)) { next = crossed; held.push = 0; }
+    } else held.push = 0;
+    cur.x = clamp01(nx); cur.y = clamp01(ny);
+    if (!next) return ch;
+    const c = cursorOf(next.ch);
+    c.x = next.x; c.y = next.y;
+    setActive(next.ch);
+    return next.ch;
+  }
   function padMove(e) {
     if (e.pointerId !== one.id) return;
     const ch = one.ch;
@@ -1465,27 +1633,8 @@
     one.lx = e.clientX;
     one.ly = e.clientY;
     const g = speed * (1 + Math.min(1, Math.hypot(dx, dy) / 30));
-    const nx = cur.x + (dx * g) / r.w;
-    const ny = cur.y + (dy * g) / r.h;
-    let next = { ch, x: clamp01(nx), y: clamp01(ny) };
-    // Several screens: past the edge of this screen the pointer carries on into the one next to it.
-    // So does what it drags: the button stays down on the computer, which has one pointer for all its screens.
-    if (extras.size && (nx < 0 || nx > 1 || ny < 0 || ny > 1)) {
-      const crossed = crossChannel(ch, nx, ny);
-      // In the focus view that slides the screens, so it takes a push, not a touch of the edge.
-      one.push = (one.push || 0) + Math.hypot((nx - clamp01(nx)) * r.w, (ny - clamp01(ny)) * r.h);
-      if (crossed && (viewMode !== 'focus' || one.push > PUSH)) { next = crossed; one.push = 0; }
-    } else one.push = 0;
-    if (next.ch !== ch) {
-      cur.x = clamp01(nx); cur.y = clamp01(ny);
-      one.ch = next.ch;
-      const nc = cursorOf(next.ch);
-      nc.x = next.x; nc.y = next.y;
-      if (one.dragging) one.p = nc;
-      setActive(next.ch);
-    } else {
-      cur.x = next.x; cur.y = next.y;
-    }
+    one.ch = movePointer(one, ch, (dx * g) / r.w, (dy * g) / r.h, r);
+    if (one.dragging) one.p = cursorOf(one.ch);
     const now = one.ch;
     const cNow = cursorOf(now);
     followCursor(now);
@@ -1739,11 +1888,13 @@
   let penSkip = false; // the pen that brought in the peeking screen: nothing of it goes to the computer until it lifts
   const onControls = (e) => !!(e && e.target && typeof e.target.closest === 'function' && e.target.closest('#td-screens'));
   function cancelInput() {
+    letGoKeys();
+    mouseCancel();
     cancelDetail();
     cancelViewTouch();
     if (slots.size) { slots.clear(); tcSend(); }
     if (penNear || penLast || penHeld.size) penLeave();
-    for (const [b, ch] of held) sendOn(ch || 0, { t: 'in.mu', x: mouseLast.x, y: mouseLast.y, b });
+    for (const b of held.keys()) sendOn(extras.has(mouseLast.ch) ? mouseLast.ch : 0, { t: 'in.mu', x: mouseLast.x, y: mouseLast.y, b }); // where it is
     held.clear();
     for (const code of keyHeld) send({ t: 'in.ku', code });
     keyHeld.clear();
@@ -1789,8 +1940,8 @@
     if (e.pointerType === 'touch') return fingerUp(e);
     const b = BUTTONS[e.button];
     if (!held.has(b)) return;
-    const ch = held.get(b) || 0;
     held.delete(b);
+    const ch = hitChannel(e.clientX, e.clientY); // where it's let go, also on another screen
     const p = norm(e.clientX, e.clientY, true, ch);
     if (p) sendOn(ch, { t: 'in.mu', x: p.x, y: p.y, b });
   });
@@ -1883,6 +2034,172 @@
     sync();
     if (!e.isComposing && !composing) settle();
   });
+
+  // ---- the keys bar: Ctrl, Shift and the others a phone's keyboard lacks (the top bar's Keys) ----
+  // A modifier tapped counts for the next key or click; held for a moment it stays down until it's tapped again.
+  const KEYS = [['Escape', 'Esc'], ['Tab', 'Tab'], ['ShiftLeft', 'Shift'], ['ControlLeft', 'Ctrl'], ['AltLeft', 'Alt'], ['MetaLeft', 'Win'],
+    ['ArrowLeft', '←'], ['ArrowUp', '↑'], ['ArrowDown', '↓'], ['ArrowRight', '→'], ['Delete', 'Del'], ['Home', 'Home'], ['End', 'End'], ['PageUp', 'PgUp'], ['PageDown', 'PgDn'],
+    ...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`])];
+  const MODS = { ShiftLeft: 1, ControlLeft: 2, AltLeft: 4, MetaLeft: 8 };
+  const AGAIN = /^Arrow|^Page|^Delete$/;
+  function barMods() { let m = 0; for (const code of keysDown.keys()) m |= MODS[code]; return m; }
+  function setMod(code, how) { // how: '' up, 'once' or 'stays'
+    const was = keysDown.get(code) || '';
+    if (how) keysDown.set(code, how); else keysDown.delete(code);
+    if (!was && how) send({ t: 'in.kd', code });
+    else if (was && !how) send({ t: 'in.ku', code });
+    const b = keysBar && keysBar.querySelector(`[data-code="${code}"]`);
+    if (b) { b.classList.toggle('on', !!how); b.classList.toggle('stays', how === 'stays'); b.setAttribute('aria-pressed', String(!!how)); }
+  }
+  function usedMods() { for (const [code, how] of [...keysDown]) if (how === 'once') setMod(code, ''); }
+  function letGoKeys() { for (const code of [...keysDown.keys()]) setMod(code, ''); }
+  function press(code) { send({ t: 'in.kd', code, mods: 0 }); send({ t: 'in.ku', code }); }
+  function nameKeys() {
+    if (!keysBar) return;
+    const own = { ControlLeft: mac ? '⌃' : 'Ctrl', AltLeft: mac ? '⌥' : 'Alt', MetaLeft: mac ? '⌘' : 'Win' };
+    for (const code of Object.keys(own)) { const b = keysBar.querySelector(`[data-code="${code}"]`); if (b) b.textContent = own[code]; }
+  }
+  const part = (tag, id) => { const e = document.createElement(tag); e.id = id; e.hidden = true; return e; };
+  function keysMade() {
+    keysBar = part('div', 'keys');
+    for (const [code, label] of KEYS) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.tabIndex = -1; b.dataset.code = code; b.textContent = label;
+      let timer = null, done = false;
+      const end = () => {
+        clearTimeout(timer); clearInterval(timer); timer = null;
+        if (repeating) { repeating = false; usedMods(); }
+      };
+      b.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); // the field for the soft keyboard keeps the focus
+        done = false;
+        end();
+        timer = setTimeout(() => {
+          if (MODS[code]) { done = true; setMod(code, 'stays'); TD.haptic(); }
+          else if (AGAIN.test(code)) { done = repeating = true; press(code); timer = setInterval(() => press(code), 60); }
+        }, 450);
+      });
+      b.addEventListener('pointercancel', () => { done = true; end(); }); // the bar is being slid
+      b.addEventListener('pointerleave', end);
+      b.addEventListener('pointerup', () => {
+        end();
+        if (done) return;
+        if (MODS[code]) return setMod(code, keysDown.has(code) ? '' : 'once');
+        press(code);
+      });
+      keysBar.append(b);
+    }
+    alone(keysBar);
+    keysBar.style.bottom = `${keysBottom}px`;
+    document.body.append(keysBar);
+    nameKeys();
+  }
+  function showKeys(on) {
+    if (on && !keysBar) keysMade();
+    if (keysBar) keysBar.hidden = !on;
+    if (!on) letGoKeys();
+    placeMouse();
+  }
+  // What touches it isn't a touch of the picture, and the field for the soft keyboard keeps the focus.
+  function alone(e) {
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'mousedown', 'touchstart']) {
+      e.addEventListener(type, (x) => { x.stopPropagation(); if (type === 'mousedown') x.preventDefault(); }, { passive: type !== 'mousedown' });
+    }
+  }
+
+  // ---- after a click: does a text field have the keys there now? (Keyboard for text fields, on the Screen page) ----
+  let askTimer = null;
+  function askField() {
+    if (!autoKeyboard) return;
+    clearTimeout(askTimer);
+    askTimer = setTimeout(() => send({ t: 'screen.field', n: ++asked }), 250); // the program there needs a moment
+  }
+  function clicked(m) {
+    if (keysDown.size) usedMods();
+    if (!m.b) askField();
+  }
+
+  // ---- the on-screen mouse (a setting of the Screen page) ----
+  // It lies beside the pointer and goes along with it: slid, it moves the pointer, so no finger covers what is pointed
+  // at. Its buttons are held as a mouse's are, and slid while held they drag.
+  const mouseParts = new Map(); // pointerId -> {what, x, y, sx, sy, moved}
+  const mouseHeld = new Set();
+  const mousePush = {}; // how far past the edge of its screen it was pushed
+  const mouseShown = () => mouseOn && inputAllowsCue && shareAllowsCue && !!drawn();
+  function placeMouse() {
+    const show = mouseShown();
+    if (!mouse) { if (show) mouseMade(); else return; }
+    if (mouse.hidden === show) { mouse.hidden = !show; if (!show) mouseCancel(); }
+    if (!show) return;
+    const r = drawn(), cur = cursorOf(activeCh);
+    const x = r.x + cur.x * r.w, y = r.y + cur.y * r.h;
+    const w = mouse.offsetWidth, h = mouse.offsetHeight, W = window.innerWidth, H = window.innerHeight - (keysBar && !keysBar.hidden ? window.innerHeight - keysBar.offsetTop : keysBottom);
+    const right = x + 14 + w <= W, below = y + 14 + h <= H;
+    mouse.style.transform = `translate(${right ? x + 14 : Math.max(0, x - 14 - w)}px, ${below ? y + 14 : Math.max(0, y - 14 - h)}px)`;
+    mouseTip.style.transform = `translate(${x}px, ${y}px)`;
+    mouseTip.hidden = false;
+  }
+  function mouseMove(dx, dy) {
+    const r = drawn();
+    if (!r) return;
+    const g = speed * (1 + Math.min(1, Math.hypot(dx, dy) / 30));
+    movePointer(mousePush, activeCh, (dx * g) / r.w, (dy * g) / r.h, r);
+    followCursor();
+    const cur = cursorOf(activeCh);
+    sendAt(activeCh, cur.x, cur.y);
+  }
+  function mouseButton(b, down) {
+    if (down === mouseHeld.has(b)) return;
+    if (down) mouseHeld.add(b); else mouseHeld.delete(b);
+    const el = mouse.querySelector(`[data-b="${b}"]`);
+    if (el) el.classList.toggle('on', down);
+    const cur = cursorOf(activeCh);
+    sendOn(activeCh, { t: down ? 'in.md' : 'in.mu', x: cur.x, y: cur.y, b });
+  }
+  function mouseCancel() {
+    if (!mouse) return;
+    mouseParts.clear();
+    for (const b of [...mouseHeld]) mouseButton(b, false);
+    if (mouse.hidden) mouseTip.hidden = true;
+  }
+  function mouseMade() {
+    mouse = part('div', 'mouse');
+    mouseTip = part('div', 'mouse-tip');
+    for (const b of [B.LEFT, B.RIGHT, B.MIDDLE]) { const i = document.createElement('i'); i.dataset.b = b; mouse.append(i); }
+    alone(mouse);
+    document.body.append(mouseTip, mouse);
+    mouse.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const on = e.target.closest('[data-b]');
+      const what = on ? Number(on.dataset.b) : -1; // -1: its body
+      mouseParts.set(e.pointerId, { what, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false });
+      mouse.setPointerCapture(e.pointerId);
+      if (what === B.LEFT || what === B.RIGHT) mouseButton(what, true);
+    });
+    mouse.addEventListener('pointermove', (e) => {
+      const p = mouseParts.get(e.pointerId);
+      if (!p) return;
+      if (!p.moved) {
+        if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) <= (p.what < 0 ? 3 : SLOP)) return;
+        p.moved = true;
+        p.x = e.clientX; p.y = e.clientY;
+        return;
+      }
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      if (p.what === B.MIDDLE) sendOn(activeCh, { t: 'in.wh', dx: 0, dy: dy * -4 });
+      else mouseMove(dx, dy);
+    });
+    const mouseUp = (e) => {
+      const p = mouseParts.get(e.pointerId);
+      if (!mouseParts.delete(e.pointerId)) return;
+      if (p.what === B.MIDDLE && !p.moved && e.type === 'pointerup') { mouseButton(B.MIDDLE, true); mouseButton(B.MIDDLE, false); }
+      else if (p.what >= 0) mouseButton(p.what, false);
+    };
+    mouse.addEventListener('pointerup', mouseUp);
+    mouse.addEventListener('pointercancel', mouseUp);
+  }
+  window.addEventListener('resize', placeMouse);
 
   setOverlay(t('Waiting for the computer…'));
   TD.ready();

@@ -119,6 +119,15 @@ class WebHost(ctx: Context, page: String, private val core: Core, private val ov
             onEvent("videoMetrics", msg("videoMetrics", "generation" to generation, "session" to session,
                 "w" to w, "h" to h, "fps" to fps, "kbps" to kbps, "dropped" to dropped))
         }.let { }
+        // The picture under the page (TdPicture.kt): where it is and how large, in the screen's pixels.
+        @JavascriptInterface fun place(x: Double, y: Double, zoom: Double) = main.post { onEvent("place", msg("place", "x" to x, "y" to y, "zoom" to zoom)) }.let { }
+        @JavascriptInterface fun placeCh(ch: Int, x: Double, y: Double, zoom: Double) = main.post { onEvent("place", msg("place", "ch" to ch, "x" to x, "y" to y, "zoom" to zoom)) }.let { }
+        // The pane of one of several screens (TdPictures.pane). w 0: it has none.
+        @JavascriptInterface fun pane(ch: Int, x: Double, y: Double, w: Double, h: Double, s: Double, o: Double, slide: Boolean) = main.post {
+            onEvent("pane", msg("pane", "ch" to ch, "x" to x, "y" to y, "w" to w, "h" to h, "s" to s, "o" to o, "slide" to slide))
+        }.let { }
+        // Is the sound that comes with it heard?
+        @JavascriptInterface fun sound(on: Boolean) = main.post { onEvent("sound", msg("sound", "on" to on)) }.let { }
         @JavascriptInterface fun playing(w: Int, h: Int) = main.post { onEvent("playing", JSONObject().put("w", w).put("h", h)) }.let { }
         @JavascriptInterface fun haptic() = main.post { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }.let { }
         // A light tap (a gamepad or touchpad button going down).
@@ -136,6 +145,11 @@ class WebHost(ctx: Context, page: String, private val core: Core, private val ov
         // The gamepad's state, as a Bluetooth gamepad (BtPad: remote.html while a computer is connected to it).
         @JavascriptInterface fun pad(b: Int, lx: Double, ly: Double, rx: Double, ry: Double, lt: Double, rt: Double) {
             if (core.btPadMade) core.btPad.pad(b, lx, ly, rx, ry, lt, rt)
+        }
+        // … and as a real controller on the computer (Remote.padState). motion: a DualShock's, with turning, tilt and the finger (below 0: none).
+        @JavascriptInterface fun padState(b: Int, lx: Double, ly: Double, rx: Double, ry: Double, lt: Double, rt: Double,
+            motion: Boolean, gx: Double, gy: Double, gz: Double, ax: Double, ay: Double, az: Double, x: Double, y: Double) {
+            core.remote.padState(PadState(b, lx, ly, rx, ry, lt, rt), if (motion) PadMotion(doubleArrayOf(gx, gy, gz), doubleArrayOf(ax, ay, az), x, y) else null)
         }
         // The phone's turning (remote.html's air mouse and presentation pointer): window.tdMotion while on.
         @JavascriptInterface fun motion(on: Boolean) = main.post {
@@ -221,6 +235,7 @@ class Screen(core: Core) : Feature(core) {
     @Volatile var videoPlaying = false; private set
     private var wantStart = false // the viewer opened before we knew whether the Mac shares
     private var startedByUs = false // we started the Mac's sharing: stop it when the viewer closes
+    private var stopping = false // we told the computer to stop, and its "off" isn't here yet: until then its state still says on
     @Volatile var autoOpened = false; private set // the computer started sharing and opened the viewer: it closes when that stops
     private val extraChannels = LinkedHashSet<Int>() // extra streams (ch 1…3): the computer's other monitors, shown beside stream 0
     private var viewW = 0
@@ -279,13 +294,13 @@ class Screen(core: Core) : Feature(core) {
         viewW = w
         viewH = hpx
         if (core.link.ble) waitWifi = w to hpx
-        else core.send(mainPolicy(w, hpx))
+        else wanted(w, hpx)
     }
 
     // multi: the viewer takes extra streams (ch 1…3); all: show every real monitor of the computer
     // together (Windows one-to-one and Multi-device; other computers ignore it and mirror one screen).
     private fun mainPolicy(w: Int, hpx: Int): JSONObject =
-        msg("screen.policy", "accept" to true, "width" to w, "height" to hpx, "multi" to true, "all" to (allScreens && !saving()), "light" to (0 in light))
+        msg("screen.policy", "accept" to true, "width" to w, "height" to hpx, "multi" to true, "all" to (allScreens && !saving()), "light" to (0 in light), "webrtc" to webrtc)
 
     // Screen › All screens; off: only the screen the computer mirrors, for less data.
     val allScreens get() = core.store.flag("screen.all", true)
@@ -360,11 +375,11 @@ class Screen(core: Core) : Feature(core) {
         }
     }
     private val netTick = Runnable {
-        if (viewing && core.link.connected && !core.link.ble && viewW > 0 && viewH > 0 && allScreens && (oneOnMobile && onMobile()) != toldSaving) core.send(mainPolicy(viewW, viewH))
+        if (viewing && core.link.connected && !core.link.ble && viewW > 0 && viewH > 0 && allScreens && (oneOnMobile && onMobile()) != toldSaving) wanted(viewW, viewH)
     }
 
     private fun extraPolicy(ch: Int): JSONObject {
-        val m = msg("screen.policy", "accept" to true, "ch" to ch, "light" to (ch in light))
+        val m = msg("screen.policy", "accept" to true, "ch" to ch, "light" to (ch in light), "webrtc" to webrtc)
         if (viewW > 0 && viewH > 0) {
             m.put("width", viewW)
             m.put("height", viewH)
@@ -372,8 +387,23 @@ class Screen(core: Core) : Feature(core) {
         return m
     }
 
-    private fun policy(w: Int, hpx: Int) {
+    // webrtc: this phone takes the picture through WebRTC, not TdStream (TwinDesk 4; older ones take no notice).
+    private fun wanted(w: Int, hpx: Int) {
+        asked = w to hpx
         core.send(mainPolicy(w, hpx))
+    }
+    private var asked: Pair<Int, Int>? = null
+    val webrtc get() = core.store.flag("screen.webrtc", false)
+    fun setWebrtc(on: Boolean) {
+        core.store.setFlag("screen.webrtc", on)
+        if (viewing && !core.link.ble) asked?.let { wanted(it.first, it.second); for (ch in extraChannels) core.send(extraPolicy(ch)) }
+        core.changed()
+    }
+
+    var onField: ((Boolean) -> Unit)? = null // after a tap: a text field of the computer has the keys, or not
+
+    private fun policy(w: Int, hpx: Int) {
+        wanted(w, hpx)
         // Show the Mac's screen = the Mac starts sharing, in the mode used last.
         if (state == null) wantStart = true else startIfNeeded()
         core.changed()
@@ -390,6 +420,7 @@ class Screen(core: Core) : Feature(core) {
 
     private fun startIfNeeded() {
         wantStart = false
+        if (viewing && sharing && stopping) { wantStart = true; return } // left and opened again at once: as soon as that one ended
         if (!viewing || sharing || !remote) return
         startedByUs = true
         // Opening again sends Mirror, and Mirror on the computer means the main screen.
@@ -437,6 +468,7 @@ class Screen(core: Core) : Feature(core) {
             if (startedByUs && sharing) control(share = false)
         }
         extraChannels.clear()
+        pictures?.leaveMore()
         startedByUs = false
         autoOpened = false
         cancelDesktopWait()
@@ -464,6 +496,7 @@ class Screen(core: Core) : Feature(core) {
         "inputOn" to pointerInput(), "name" to (core.host?.name ?: "the computer"), "touch" to (if (core.store.flag("screen.touchpad", true)) "pad" else "direct"),
         "speed" to core.remote.speed.toDouble(), "tap" to core.remote.tapClick, "pen" to core.store.flag("screen.pen", true),
         "penFast" to core.store.flag("screen.penFast", false), "touchpadZoom" to true,
+        "mouse" to core.store.flag("screen.mouse", false), "autoKeyboard" to core.store.flag("screen.autoKeyboard", false), "mac" to (core.host?.os == "mac"),
         "peek" to peek, "view" to core.store.prefsString("screen.view", "focus"))
 
     // The touchpad settings changed on the Remote page: an open viewer follows.
@@ -475,7 +508,11 @@ class Screen(core: Core) : Feature(core) {
         core.changed()
     }
 
+    var pictures: TdPictures? = null // ViewerActivity's, while it's open
+    val picture get() = pictures?.first
+
     private fun resetVideo(keepDoctor: Boolean = false) {
+        picture?.leave()
         if (!keepDoctor) clearDoctor()
         videoGeneration++
         videoSession = null
@@ -493,6 +530,7 @@ class Screen(core: Core) : Feature(core) {
             // same viewer page; stream 0's session, metrics and picture stay as they are.
             if (!viewing) return
             extraChannels.add(ch)
+            pictures?.of(ch)?.leave() // through WebRTC now
             host?.post(JSONObject(m.toString()).put("viewerGeneration", videoGeneration))
             return
         }
@@ -501,6 +539,55 @@ class Screen(core: Core) : Feature(core) {
         videoMarker = route.marker
         host?.post(JSONObject(m.toString()).put("viewerGeneration", videoGeneration))
         core.changed()
+    }
+
+    // The same through TdStream. Not over the cable: that carries no UDP, so the computer uses WebRTC then.
+    internal fun onTdsOffer(m: JSONObject, route: Link.TrustedRoute?) {
+        if (route == null || !core.link.accepts(route)) return
+        val session = m.optInt("session")
+        val port = m.optInt("port")
+        val key = TdPicture.key(m.optString("key"))
+        if (session <= 0 || port !in 1..65535 || key == null) return
+        val ch = m.optInt("ch", 0)
+        if (ch > 0) return onMoreTds(ch, m, route, key)
+        val p = picture
+        val h = host
+        if (p == null || h == null || !viewing) { core.link.sendFor(route.marker, msg("tds.leave", "session" to session)); return }
+        if (webrtc) { core.link.sendFor(route.marker, msg("tds.leave", "session" to session, "why" to "webrtc")); return } // it didn't take it from screen.policy
+        resetVideo()
+        videoSession = session
+        videoMarker = route.marker
+        val generation = videoGeneration
+        val lost = { why: String ->
+            core.link.sendFor(route.marker, msg("tds.leave", "session" to session, "why" to why))
+            if (generation == videoGeneration) { resetVideo(keepDoctor = true); h.post(msg("tds.lost", "session" to session)); core.changed() }
+        }
+        val ip = core.host?.address.orEmpty()
+        val ours = if (core.link.wired || core.link.ble) 0 else p.join(session, key, ip, port, lost)
+        if (ours == 0) { lost("no way for it here"); return }
+        h.post(msg("tds.offer", "session" to session, "viewerGeneration" to generation, "audio" to m.optBoolean("audio")))
+        core.link.sendFor(route.marker, msg("tds.answer", "session" to session, "port" to ours))
+        core.changed()
+    }
+
+    // Another monitor of the computer (shared/screen-ch.js) the same way, into the pane the page has for it. What goes wrong is that
+    // stream's alone: the computer sends it through WebRTC then.
+    private fun onMoreTds(ch: Int, m: JSONObject, route: Link.TrustedRoute, key: ByteArray) {
+        if (ch !in 1..3) return
+        val session = m.optInt("session")
+        val leave = { why: String? -> core.link.sendFor(route.marker, msg("tds.leave", "session" to session, "ch" to ch).apply { if (why != null) put("why", why) }); Unit }
+        val p = pictures
+        val h = host
+        if (p == null || h == null || !viewing) return leave(null)
+        if (webrtc) return leave("webrtc")
+        extraChannels.add(ch)
+        val ours = if (core.link.wired || core.link.ble) 0 else p.made(ch).join(session, key, core.host?.address.orEmpty(), m.optInt("port")) { why ->
+            leave(why)
+            h.post(msg("tds.lost", "session" to session, "ch" to ch))
+        }
+        if (ours == 0) return leave("no way for it here")
+        h.post(msg("tds.offer", "session" to session, "ch" to ch))
+        core.link.sendFor(route.marker, msg("tds.answer", "session" to session, "port" to ours, "ch" to ch))
     }
 
     // The Displays & desktops sheet is open on this phone. The Mac captures only while
@@ -607,6 +694,7 @@ class Screen(core: Core) : Feature(core) {
         if (mode != null) m.put("mode", mode)
         if (close) m.put("close", true)
         if (displayId != null) m.put("displayId", displayId)
+        if (share != null) stopping = !share && sharing && (remote || close)
         if (share == false) {
             startedByUs = false
             resetVideo(keepDoctor = true)
@@ -890,12 +978,7 @@ class Screen(core: Core) : Feature(core) {
         resetVideo()
         state = null
         lastInfo = null
-        val h = this.host
-        if (h != null) {
-            for (ch in extraChannels) h.post(msg("screen.state", "ch" to ch, "on" to false))
-            h.post(msg("stream.stop"))
-        }
-        extraChannels.clear()
+        this.host?.post(msg("stream.stop"))
         // A new session: a desktop wait of the last one is dropped, its decoded frame forgotten (#264).
         sessionEpoch++
         endPreviewSession()
@@ -906,6 +989,9 @@ class Screen(core: Core) : Feature(core) {
         core.changed()
         val session = previewSession
         pendingTimer.post {
+            for (ch in extraChannels) this.host?.post(msg("screen.state", "ch" to ch, "on" to false))
+            extraChannels.clear()
+            pictures?.leaveMore()
             decodedCapture = null
             refreshFollowups = 0
             cancelDesktopWait()
@@ -931,6 +1017,7 @@ class Screen(core: Core) : Feature(core) {
         resetVideo()
         lastInfo = null
         startedByUs = false
+        stopping = false
         cancelDesktopWait()
         endPreviewSession()
         stickyNote = false
@@ -942,6 +1029,7 @@ class Screen(core: Core) : Feature(core) {
             h.post(msg("viewer.input", "on" to false))
         }
         extraChannels.clear()
+        pictures?.leaveMore()
     }
 
     override fun onMessage(t: String, m: JSONObject): Boolean {
@@ -959,10 +1047,12 @@ class Screen(core: Core) : Feature(core) {
                         }
                     } else {
                         extraChannels.remove(ch)
+                        pictures?.leave(ch)
                     }
                     return true
                 }
                 "stream.info" -> { host?.post(m); return true }
+                "tds.stop" -> { pictures?.leave(ch); host?.post(msg("stream.stop", "session" to m.optInt("session"), "ch" to ch)); return true }
                 "stream.stop" -> { host?.post(m); return true } // it may start again at once; screen.state says when it is gone
                 "rtc.ice" -> { host?.post(m); return true }
                 else -> return false
@@ -975,11 +1065,12 @@ class Screen(core: Core) : Feature(core) {
                 host?.post(msg("viewer.input", "on" to pointerInput()))
                 host?.post(m)
                 val on = m.optBoolean("on")
+                if (!on) stopping = false
                 if (!on || !m.optBoolean("remote", true)) endPreviewSession()
                 else desktopPreviews = DesktopPreview.retain(desktopPreviews, desktopCatalog, previewSession)
                 // Off -> on, not asked for here: the person pressed Share Screen on the computer.
                 if (was != null && !was.optBoolean("on") && on && !viewing && !startedByUs) autoOpen()
-                if (!on) { resetVideo(keepDoctor = true); Notify.cancelScreen(core.ctx) }
+                if (!on) { resetVideo(keepDoctor = true); pictures?.leaveMore(); Notify.cancelScreen(core.ctx) }
                 val hold = m.optString("spaceHold")
                 val dropped = dropWait(on)
                 if (!on) cancelDesktopWait()
@@ -1034,8 +1125,10 @@ class Screen(core: Core) : Feature(core) {
                 }
             }
             "stream.info" -> { lastInfo = m; host?.post(m) }
+            "tds.stop" -> if (m.optInt("session") == videoSession) { resetVideo(keepDoctor = true); host?.post(msg("stream.stop")); core.changed() }
             "stream.stop" -> { resetVideo(keepDoctor = true); host?.post(m); core.changed() }
             "rtc.ice" -> host?.post(m)
+            "screen.field" -> if (viewing) onField?.invoke(m.optBoolean("text"))
             else -> return false
         }
         return true
@@ -1116,7 +1209,13 @@ class MacSound(core: Core) : Feature(core) {
         stop()
     }
 
+    private var lane: LaneHear? = null
+    private val wifi by lazy { WifiFast(core.ctx) }
+
     private fun stop() {
+        lane?.close()
+        lane = null
+        wifi.hold(false)
         host?.destroy()
         host = null
         if (playing) { playing = false; core.changed() }
@@ -1127,15 +1226,47 @@ class MacSound(core: Core) : Feature(core) {
         when (t) {
             "audio.offer" -> {
                 if (!core.sync.get("audio", "in")) return true
-                val h = host ?: WebHost(core.ctx, "audio.html", core).also { host = it }
-                h.post(m)
-                playing = true
-                core.changed()
+                if (!byLane(m)) byPage(m)
             }
             "audio.stop" -> stop()
             else -> host?.post(m)
         }
         return true
+    }
+
+    // By the sound lane (SoundLane.kt), where the computer has one and it gets through; else the page's WebRTC.
+    private fun byLane(m: JSONObject): Boolean {
+        val o = LaneHear.of(m) ?: return false
+        val ip = core.host?.address.orEmpty()
+        if (!TdNative.there || core.link.wired || core.link.ble || ip.isEmpty()) return false
+        stop()
+        val session = m.opt("session")
+        val l = LaneHear(o.ms, {
+            host?.destroy(); host = null
+            playing = true
+            core.send(msg("audio.answer", "dir" to "m2w", "session" to session, "lane" to true))
+            core.changed()
+        }) { begun ->
+            lane = null
+            wifi.hold(false)
+            if (begun) { if (playing) { playing = false; core.changed() } }
+            else if (m.has("sdp")) byPage(m)
+        }
+        val ours = l.open(o.key, ip, o.port, m.optInt("buffer").coerceIn(0, 1000))
+        if (ours == 0) return false
+        lane = l
+        wifi.hold(true)
+        core.send(msg("audio.ice", "dir" to "m2w", "session" to session, "lane" to JSONObject().put("port", ours)))
+        return true
+    }
+
+    private fun byPage(m: JSONObject) {
+        lane?.close()
+        lane = null
+        val h = host ?: WebHost(core.ctx, "audio.html", core).also { host = it }
+        h.post(m)
+        playing = true
+        core.changed()
     }
 }
 

@@ -15,8 +15,8 @@
   // Sidebar groups: no headings, one icon column, a small gap between groups: the device and
   // Connection, the phone's own things, screens, input, sharing, media; Multi-device, General and
   // About below a line. ORDER places each tab (the tab files' own order is the fallback).
-  const GROUP = { overview: 0, connection: 0, messages: 1, calls: 1, media: 1, papps: 1, mirror: 2, 'mac-pc': 2, 'pc-mac': 2, apps: 2, cursor: 3, keyboard: 3, remote: 3, deck: 3, activity: 4, clipboard: 4, notifications: 4, files: 4, pfiles: 4, mount: 4, audio: 5, camera: 5, controller: 5, rezume: 5, terminal: 5 };
-  const ORDER = { overview: 0, connection: 1, messages: 5, calls: 6, media: 7, papps: 8, mirror: 10, 'mac-pc': 11, 'pc-mac': 12, apps: 13, cursor: 20, keyboard: 21, remote: 22, deck: 23, activity: 39, clipboard: 40, notifications: 41, files: 42, pfiles: 43, mount: 44, audio: 60, camera: 61, controller: 61.5, rezume: 62, terminal: 63, multi: 95, general: 100, about: 110 };
+  const GROUP = { overview: 0, connection: 0, messages: 1, calls: 1, media: 1, papps: 1, mirror: 2, 'mac-pc': 2, 'pc-mac': 2, apps: 2, cursor: 3, keyboard: 3, remote: 3, gamepad: 3, deck: 3, activity: 4, clipboard: 4, notifications: 4, files: 4, pfiles: 4, mount: 4, audio: 5, camera: 5, controller: 5, rezume: 5, terminal: 5 };
+  const ORDER = { overview: 0, connection: 1, messages: 5, calls: 6, media: 7, papps: 8, mirror: 10, 'mac-pc': 11, 'pc-mac': 12, apps: 13, cursor: 20, keyboard: 21, remote: 22, gamepad: 22.5, deck: 23, activity: 39, clipboard: 40, notifications: 41, files: 42, pfiles: 43, mount: 44, audio: 60, camera: 61, controller: 61.5, rezume: 62, terminal: 63, multi: 95, general: 100, about: 110 };
   // Older names for a page (saved in settings, sent by the tray or a popup).
   const ALIAS = { phone: 'overview' };
   const orderOf = (d) => ORDER[UI.baseOf(d)] ?? d.order ?? 50; // a kind's own version of a page (variantOf): the page's place
@@ -47,7 +47,7 @@
     nav.append(el('li', {}, [navBtn]));
     views.set(def.id, UI.lazyView(def, buildPage, { navBtn, stateEl, navLabel, gap }));
   }
-  UI.arrangeHold(nav); // the person's own order, for the kind of device in session (shared/ui-arrange.js)
+  UI.arrangeHold(nav); // the person's own order, for the kind of device in session (shared/ui/ui-arrange.js)
 
   function buildPage(def) {
     const page = el('section', { class: 'page', id: 'page-' + def.id, hidden: true, attrs: { role: 'tabpanel' } });
@@ -68,7 +68,7 @@
     const wifiNote = def.wifiOnly ? UI.wifiGate() : null;
     if (wifiNote) page.append(wifiNote.el);
     page.classList.toggle('free', FeatureArt.FREE.includes(def.id)); // works with nothing connected: its switches stay blue
-    // Until it's turned on, an introduction in place of the settings (shared/feature-art.js).
+    // Until it's turned on, an introduction in place of the settings (shared/ui/feature-art.js).
     const art = FeatureArt.has(def.id) ? FeatureArt.create(def.id, {
       color: def.color,
       keep: !def.master, // without a switch at the top, an introduction once
@@ -96,17 +96,17 @@
   const linked = (s) => !!(s && ((s.link && s.link.state === 'connected') || (s.phone && s.phone.connected)));
 
   // Where to go when a page isn't there (hidden, or nothing connected): the device, else Connection.
-  const home = (s) => (UI.ancsMode(s) ? 'ancs-home' : linked(s) ? 'overview' : views.has('home') ? 'home' : 'connection'); // nothing connected: Home (shared/ui-home.js)
+  const home = (s) => (UI.ancsMode(s) ? 'ancs-home' : linked(s) ? 'overview' : views.has('home') ? 'home' : 'connection'); // nothing connected: Home (shared/ui/ui-home.js)
 
-  // A web device's pages (shared/ui-web.js) while its tile is picked (UI.webDev); any other page
+  // A web device's pages (shared/ui/ui-web.js) while its tile is picked (UI.webDev); any other page
   // goes back to the sidebar's own.
   function show(id, user) {
-    id = UI.pick(ALIAS[id] || id); // the version for the device in session (shared/ui-kinds.js)
+    id = UI.pick(ALIAS[id] || id); // the version for the device in session (shared/ui/ui-kinds.js)
     const want = views.get(id);
     if (want && want.def.web && !UI.webDev) id = 'web';
     else if (want && !want.def.web && !UI.WEB_KEEP.includes(want.def.id)) UI.webDev = null; // TwinDesk Web, AirPlay, General, About: both
     let v = views.get(id) || views.get(home(UI.state));
-    if (UI.state && v.def.hidden && v.def.hidden(UI.state) && UI.tourPeek !== v.def.id) v = views.get(home(UI.state)) || v; // tourPeek: the tour shows it for now (shared/ui-tour.js)
+    if (UI.state && v.def.hidden && v.def.hidden(UI.state) && UI.tourPeek !== v.def.id) v = views.get(home(UI.state)) || v; // tourPeek: the tour shows it for now (shared/ui/ui-tour.js)
     if (current === v) {
       if (UI.state) { renderSidebar(UI.state); renderPage(v, UI.state); }
       return;
@@ -128,7 +128,7 @@
     if (UI.state) renderPage(v, UI.state);
   }
 
-  // Another page's settings shown elsewhere (Home's settings cards, shared/ui-home.js) follow the state too.
+  // Another page's settings shown elsewhere (Home's settings cards, shared/ui/ui-home.js) follow the state too.
   UI.rerender = () => { if (UI.state) render(UI.state); };
   UI.renderOf = (id) => { const v = views.get(id); if (v && UI.state) renderPage(v, UI.state); };
   function renderPage(v, s) {
@@ -168,24 +168,27 @@
     const l = s.link;
     const dot = l.state === 'connected' ? 'good' : l.state === 'identity_changed' ? 'bad'
       : (s.pairing || l.state === 'connecting' || l.state === 'reconnecting') ? 'warn' : '';
-    $('peer-dot').className = 'dot ' + dot;
-    let text = t('Not paired');
-    if (l.state === 'connected') text = l.macName + (UI.via(s) !== 'Wi-Fi' ? ', ' + UI.via(s) : '') + (l.rtt != null ? ', ' + t('{value} ms', { value: l.rtt }) : '');
-    else if (s.pairing) text = t('Pairing…');
-    else if (l.state === 'connecting' || l.state === 'reconnecting') text = t('Reconnecting…');
-    else if (l.state === 'identity_changed') text = t('Identity changed');
-    $('peer-text').textContent = text;
-    if (UI.steadyPeer) UI.steadyPeer($('peer-dot'), $('peer-text')); // Connecting… holds a moment, no flicker (shared/ui-focus.js)
+    const pDot = $('peer-dot'), pText = $('peer-text');
+    if (pDot && pText) {
+      pDot.className = 'dot ' + dot;
+      let text = t('Not paired');
+      if (l.state === 'connected') text = l.macName + (UI.via(s) !== 'Wi-Fi' ? ', ' + UI.via(s) : '') + (l.rtt != null ? ', ' + t('{value} ms', { value: l.rtt }) : '');
+      else if (s.pairing) text = t('Pairing…');
+      else if (l.state === 'connecting' || l.state === 'reconnecting') text = t('Reconnecting…');
+      else if (l.state === 'identity_changed') text = t('Identity changed');
+      pText.textContent = text;
+      if (UI.steadyPeer) UI.steadyPeer(pDot, pText); // Connecting… holds a moment, no flicker (shared/ui/ui-focus.js)
+    }
     if (UI.webDev && !UI.webDevOf(s)) UI.webDev = null; // forgotten meanwhile
-    // A web device's pages: the line under TwinDesk is that device (shared/ui-web.js).
+    // A web device's pages: the line under TwinDesk is that device (shared/ui/ui-web.js).
     const wl = UI.webPeerLine && UI.webPeerLine(s);
-    if (wl) { $('peer-text').textContent = wl.text; $('peer-dot').className = `dot ${wl.dot}`; }
+    if (wl && pDot && pText) { pText.textContent = wl.text; pDot.className = `dot ${wl.dot}`; }
     renderPhones(s);
     renderPcs(s);
-    if (UI.focusSidebar) UI.focusSidebar(s); // one device at the top, the others nearby in a line (shared/ui-focus.js)
+    if (UI.focusSidebar) UI.focusSidebar(s); // one device at the top, the others nearby in a line (shared/ui/ui-focus.js)
     UI.webTiles($('webdevs'), s, (devId) => {
       UI.webDev = devId;
-      show(devId ? (current && current.def.web ? current.def.id : 'wd-overview') : 'web', true);
+      show('wd-overview', true); // its home
     });
     // Tabs that don't apply to the peer (a phone has no terminal or screen to share to it…). A web
     // device picked: its own pages, then TwinDesk Web, AirPlay & SMB, General and About.
@@ -193,7 +196,7 @@
       const hide = UI.webDev ? !v.def.web && !UI.WEB_KEEP.includes(v.def.id)
         : !!v.def.web || (!!(v.def.hidden && v.def.hidden(s)) && UI.tourPeek !== v.def.id);
       if (v.navBtn.parentElement) v.navBtn.parentElement.hidden = hide;
-      // Hidden for the device now in session: its version of this page (shared/ui-kinds.js), else the start.
+      // Hidden for the device now in session: its version of this page (shared/ui/ui-kinds.js), else the start.
       if (hide && current === v) { const twin = UI.webDev ? v.def.id : UI.pick(v.def.id, s); show(twin !== v.def.id ? twin : home(s), false); }
     }
     // A group with every tab hidden takes its gap with it.
@@ -212,7 +215,7 @@
   // one connects it (the computer steps aside); the connected one opens its page.
   let phonesKey = '';
   let assetsSeen = -1;
-  // Paired computers nearby, under the phones (shared/ui-look.js): click to connect.
+  // Paired computers nearby, under the phones (shared/ui/ui-look.js): click to connect.
   function renderPcs(s) {
     const near = new Set((s.found || []).map((d) => d.id));
     const live = s.link && s.link.state === 'connected' && s.peer && s.peer.os !== 'android' && s.peer.os !== 'ios' ? s.peer.id : '';
@@ -270,7 +273,7 @@
         el('span', { class: 'phone-text' }, [el('span', { class: 'phone-name', text: d.name }), UI.phoneSub(el('span', { class: 'phone-sub' }), sub)]),
         d.connected ? el('span', { class: 'dot good' }) : ph.connecting && ph.connecting.id === d.id ? el('span', { class: 'spin', attrs: { 'aria-hidden': 'true' } }) : null,
       ]);
-      b.dataset.id = d.id; // shared/ui-focus.js
+      b.dataset.id = d.id; // shared/ui/ui-focus.js
       b.dataset.connected = d.connected ? '1' : '';
       b.classList.toggle('active', !!d.connected && !UI.webDev);
       b.onclick = () => (d.connected ? show('overview', true) : api.connectPhone(d.id));
@@ -342,14 +345,14 @@
   let wasLinked = null;
   function render(s) {
     UI.state = s;
-    UI.look(s.look); // the accent colour (shared/ui-look.js)
+    UI.look(s.look); // the accent colour (shared/ui/ui-look.js)
     // Something just connected while Connection is open: its Overview.
     const now = linked(s);
     if (wasLinked === false && now && current && current.def.id === 'connection' && !s.pairing) show('overview', false);
     wasLinked = now;
-    document.body.classList.toggle('no-peer', !linked(s)); // switches of what needs a device can't be changed (shared/feature-art.js)
+    document.body.classList.toggle('no-peer', !linked(s)); // switches of what needs a device can't be changed (shared/ui/feature-art.js)
     renderPeer(s);
-    if (UI.portablePill) UI.portablePill(s); // TwinDesk Portable: PORTABLE · LIMITED / FULL beside the name (shared/ui-portable.js)
+    if (UI.portablePill) UI.portablePill(s); // TwinDesk Portable: PORTABLE · LIMITED / FULL beside the name (shared/ui/ui-portable.js)
     UI.setup.render(s);
     UI.fillTree(UI.setup.page);
     pages.hidden = !UI.setup.page.hidden;
@@ -382,7 +385,7 @@
   api.getState().then((s) => {
     UI.state = s;
     show((s.ui && s.ui.tab) || home(s), false);
-    if (window.Tour) Tour.maybe(s); // new here: the tour, once; after an update: What's new (shared/ui-tour.js). Before render: a page that throws can't keep it away
+    if (window.Tour) Tour.maybe(s); // new here: the tour, once; after an update: What's new (shared/ui/ui-tour.js). Before render: a page that throws can't keep it away
     render(s);
-  }).finally(Boot.done); // the loading picture (shared/boot.css) goes
+  }).finally(Boot.done); // the loading picture (shared/ui/boot.css) goes
 })();

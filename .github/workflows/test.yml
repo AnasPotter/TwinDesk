@@ -29,6 +29,9 @@ jobs:
       - name: Install ws
         run: npm install --no-save --no-package-lock --ignore-scripts ws@8.18.0
 
+      # Some look at the old app's code too, which is on a branch of its own.
+      - run: node tools/old-app.js
+
       # movebench.js is a benchmark, not part of the test run.
       # Four at a time (the runner's cores), each with its own log. Some measure time and can fail beside
       # busy neighbours, so a failed one runs again alone: that run decides, and a warning tells of the first.

@@ -111,8 +111,8 @@ namespace TwinDesk.FullKvm
                 case "--state": Console.Out.Write(Setup.State()); return 0;
                 case "--setup": return Setup.Elevate(args);
                 case "--apply": return Setup.Apply(args);
-                case "--stop": return Setup.Control(false);  // the installer, before it replaces our files
-                case "--start": return Setup.Control(true);  // and after
+                case "--stop": Setup.Control(false); Setup.Older(); return 0;  // the installer, before it replaces our files
+                case "--start": Setup.Native(); return Setup.Control(true);  // and after
                 default: Console.Error.WriteLine("twindesk-fullkvm: --setup | --apply | --state | --node"); return 2;
             }
         }
@@ -164,6 +164,7 @@ namespace TwinDesk.FullKvm
 
         protected override void OnStart(string[] args)
         {
+            Setup.Native(); // an installer that stopped us and was then closed left the older names (Older)
             cfg = Config.Read();
             Log.Line("started (" + cfg.mode + ")");
             unlock = new Unlock(this);
@@ -238,14 +239,14 @@ namespace TwinDesk.FullKvm
         {
             try
             {
-                string name = null, cmd = null;
+                string name = null, cmd = null, exe = cfg.client.Replace(" Engine.exe", ".exe"); // TwinDesk 4: its engine connects, its window is what starts
                 using (RegistryKey k = Registry.Users.OpenSubKey(sid + @"\Software\Microsoft\Windows\CurrentVersion\Run"))
                 {
                     if (k == null) return;
                     foreach (string n in k.GetValueNames())
                     {
                         string v = k.GetValue(n) as string;
-                        if (v != null && cfg.client.Length > 0 && v.IndexOf(cfg.client, StringComparison.OrdinalIgnoreCase) >= 0) { name = n; cmd = v; break; }
+                        if (v != null && exe.Length > 0 && v.IndexOf(exe, StringComparison.OrdinalIgnoreCase) >= 0) { name = n; cmd = v; break; }
                     }
                 }
                 if (cmd == null) return; // Start with Windows is off
@@ -771,6 +772,47 @@ namespace TwinDesk.FullKvm
                 catch (Exception) { /* not installed, or already so */ }
             }
             return 0;
+        }
+
+        // TwinDesk 4 went over an older one with the service on: its engine is the client now, and its own
+        // program runs at the login screen (both were TwinDesk.exe). Nothing in an older TwinDesk.
+        public static void Native()
+        {
+            try
+            {
+                string engine = Path.GetFullPath(Path.Combine(Paths.AppRoot, "..", "..", "TwinDesk Engine.exe"));
+                string machine = Path.Combine(Path.GetDirectoryName(Paths.Exe), "twindesk-machine.exe");
+                if (!Installed(Paths.Service) || !File.Exists(engine) || !File.Exists(machine)) return;
+                Config cfg = Config.Read();
+                if (cfg.mode == "off" || (cfg.client == engine && cfg.runtime == machine)) return;
+                Serve(cfg, engine, machine);
+                Log.Line("TwinDesk 4: " + engine);
+            }
+            catch (Exception e) { Log.Line("TwinDesk 4: " + e.Message); }
+        }
+
+        // The other way: our files are about to be replaced, and maybe by an older TwinDesk, whose service
+        // reads the same fullkvm.json and would refuse its own TwinDesk.exe (no mouse on a UAC prompt or the
+        // lock screen). So TwinDesk.exe is both again, as it was before 4. TwinDesk 4 takes it over as it starts.
+        public static void Older()
+        {
+            try
+            {
+                Config cfg = Config.Read();
+                if (cfg.mode == "off" || !cfg.client.EndsWith("\\TwinDesk Engine.exe", StringComparison.OrdinalIgnoreCase)) return;
+                string app = Path.Combine(Path.GetDirectoryName(cfg.client), "TwinDesk.exe");
+                Serve(cfg, app, app);
+            }
+            catch (Exception e) { Log.Line("before TwinDesk 4: " + e.Message); }
+        }
+
+        // What may connect, and what runs the machine node (its service has it on its command line).
+        static void Serve(Config cfg, string client, string runtime)
+        {
+            cfg.client = client;
+            cfg.runtime = runtime;
+            cfg.Write();
+            if (Installed(Paths.NodeService)) Win.InstallService(Paths.NodeService, "TwinDesk Full KVM (login screen)", "\"" + Paths.Exe + "\" --node \"" + runtime + "\"", null);
         }
 
         static bool Installed(string name)

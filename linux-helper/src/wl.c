@@ -76,6 +76,7 @@ static double px, py;                 // where we think the pointer is (logical 
 static int capturing, capMouse, capKeys, wantCapture, wantMouse, wantKeys;
 static double wantSince, lastCmd;
 static unsigned char localKeys[256], localButtons[8];
+static double leftUpAt = -1e9; // when the left button last came up here
 static unsigned char sentKeys[256], sentButtons[8];
 static double push, lastPush, pushSince;
 static int retArmed, retSide = SIDE_NONE;
@@ -378,11 +379,46 @@ static void abs_to(double x, double y) {
   lastY = y;
 }
 
+// `moveTo` puts the pointer where a viewer points (the phone's screen view, also as a touchpad, or a
+// window of this screen on another computer). Its positions stop at the picture's edge, so a finger
+// that goes on pushing there sends the same edge position again and again, and the push was lost
+// (#988). A moveTo that stays on the desktop's outer edge, with little movement along it, is taken as
+// a push against that edge: EDGE_NUDGE px less what it moved along the edge, so a slide along the
+// edge doesn't push. About eight of them in a row reach GNOME's 100 px.
+#define EDGE_NUDGE 12
+
+static void edge_push_at(int ox, int oy, int nx, int ny) {
+  static const int sides[] = { SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM };
+  int rx = 0, ry = 0;
+  for (int i = 0; i < 4; i++) {
+    int s = sides[i];
+    if (!screens_on_outer_edge(nx, ny, s) || !screens_on_outer_edge(ox, oy, s)) continue;
+    int vertical = s == SIDE_LEFT || s == SIDE_RIGHT;
+    int along = abs(vertical ? ny - oy : nx - ox);
+    int n = EDGE_NUDGE - along;
+    if (n <= 0) continue;
+    if (vertical) rx = s == SIDE_LEFT ? -n : n;
+    else ry = s == SIDE_TOP ? -n : n;
+  }
+  if ((!rx && !ry) || urel < 0) return;
+  if (rx) uemit(urel, EV_REL, REL_X, rx);
+  if (ry) uemit(urel, EV_REL, REL_Y, ry);
+  usyn(urel);
+}
+
 void wl_move_to(int x, int y) {
   int cx, cy;
   screens_clamp(x, y, (int)px, (int)py, &cx, &cy);
   px = cx; py = cy;
   abs_to(px, py);
+}
+
+// The `moveTo` command (a viewer pointing): as wl_move_to, with the push at the edge. Placing the
+// pointer for a crossing, a pen or a finger stays wl_move_to.
+void wl_point_to(int x, int y) {
+  int ox = (int)px, oy = (int)py;
+  wl_move_to(x, y);
+  edge_push_at(ox, oy, (int)px, (int)py);
 }
 
 static void feed_return(double dx, double dy);
@@ -419,12 +455,40 @@ static int may_cross(int s, double outward) {
   return 1;
 }
 
+// The part of a move that went past the desktop's outer edge, to the relative device too (#988).
+// The desktop's edge features feel a push only from relative motion: GNOME's hot corner and the
+// Ubuntu Dock / Dash to Dock (shown on a push at the screen's edge) are pressure barriers, and an
+// absolute pointer's move only lands on the edge, so they never opened from the other device or
+// the phone's touchpad. The pointer is on that edge already (abs_to put it there), so a push moves
+// nothing, as with a real mouse; the barrier counts it. Fractions are kept for the next move.
+static double edgeRestX, edgeRestY;
+
+static void edge_push(double dx, double dy, int ix, int iy, int cx, int cy) {
+  double ex = 0, ey = 0;
+  if (cx != ix && screens_on_outer_edge(cx, cy, dx < 0 ? SIDE_LEFT : SIDE_RIGHT)) ex = dx;
+  if (cy != iy && screens_on_outer_edge(cx, cy, dy < 0 ? SIDE_TOP : SIDE_BOTTOM)) ey = dy;
+  if (!ex) edgeRestX = 0;
+  if (!ey) edgeRestY = 0;
+  if ((!ex && !ey) || urel < 0) return;
+  edgeRestX += ex;
+  edgeRestY += ey;
+  int rx = (int)edgeRestX, ry = (int)edgeRestY;
+  if (!rx && !ry) return;
+  edgeRestX -= rx;
+  edgeRestY -= ry;
+  if (rx) uemit(urel, EV_REL, REL_X, rx);
+  if (ry) uemit(urel, EV_REL, REL_Y, ry);
+  usyn(urel);
+}
+
 static void inj_move(double dx, double dy) {
   int ix = (int)lround(px + dx), iy = (int)lround(py + dy), cx, cy;
-  if (!portals_walk_stop((int)px, (int)py, ix, iy, &cx, &cy)) screens_walk(ix, iy, (int)px, (int)py, &retSide, retArmed && !portals_returning() ? 1 : 0, &cx, &cy);
+  int portal = portals_walk_stop((int)px, (int)py, ix, iy, &cx, &cy);
+  if (!portal) screens_walk(ix, iy, (int)px, (int)py, &retSide, retArmed && !portals_returning() ? 1 : 0, &cx, &cy);
   px = (cx == ix) ? px + dx : cx;
   py = (cy == iy) ? py + dy : cy;
   abs_to(px, py);
+  if (!portal) edge_push(dx, dy, ix, iy, cx, cy);
   lastMoveAt = now_ms();
   feed_return(dx, dy);
 }
@@ -734,6 +798,7 @@ static void on_button(int code, int down) {
   int b = code == BTN_LEFT ? 0 : code == BTN_RIGHT ? 1 : code == BTN_MIDDLE ? 2 : code == BTN_SIDE ? 3 : code == BTN_EXTRA ? 4 : -1;
   if (b < 0) return;
   localButtons[b] = (unsigned char)down;
+  if (b == 0 && !down) leftUpAt = now_ms();
   if (b == 0 && !down && watchRel && !capturing) { watchRel = 0; emit("{\"event\":\"released\"}"); }
   if (down && !capturing && b <= 2 && local_note(0, 0, 1)) retArmed = 0; // a click here while driven
   if (!capturing || !capMouse) return;
@@ -964,6 +1029,8 @@ static void pad_two_end(In *in) {
 
 // One frame (SYN_REPORT) of a touchpad. *mdx, *mdy: the pointer's move (one finger only).
 static void pad_frame(In *in, double tMs, double *mdx, double *mdy) {
+  static int missed;
+  if (missed != padedge_taken()) { missed = padedge_taken(); for (int i = 0; i < nin; i++) ins[i].hasLast = 0; }
   int was = in->fingers, f = pad_fingers(in);
   in->fingers = f;
   if (f && !was) { in->tapAlive = 1; in->tapStart = tMs; in->tapMax = f; in->tapMove = 0; in->tapPressed = 0; }
@@ -1196,7 +1263,7 @@ const char *wl_drag_cross(const char *text, int s, int back) {
   char *json = paths_json(text, &n);
   const char *why = !n ? "no paths" : s == SIDE_NONE ? "no side"
     : back ? (retArmed ? NULL : "not driven any more")
-    : capturing ? "already capturing" : !driveOther ? "crossing to the other device is off now" : !localButtons[0] ? "the button was let go already" : NULL;
+    : capturing ? "already capturing" : !driveOther ? "crossing to the other device is off now" : !localButtons[0] && now_ms() - leftUpAt > 1000 ? "the button was let go already" : NULL;
   fprintf(stderr, "[drag] %s: %s\n", back ? "back home" : "crossing", why ? why : "with the files");
   if (why) { free(json); return why; } // why not: the command's error (route.js logs it)
   size_t cap = strlen(json) + 200;
@@ -1210,12 +1277,22 @@ const char *wl_drag_cross(const char *text, int s, int back) {
     emit(line);
     inj_button(0, 0);
   } else {
-    inj_button(0, 1); // the compositor's button, from our virtual mouse: down and up, so its drag drops on the strip
-    inj_button(0, 0);
+    int held = localButtons[0]; // not: thrown, and let go before its files were read
+    if (held) {
+      inj_button(0, 1); // the compositor's button, from our virtual mouse: down and up, so its drag drops on the strip
+      inj_button(0, 0);
+    }
     really_begin(1, edgeKeyboard);
-    sentButtons[0] = 1; // the real button is held: its release goes over and drops the files there
+    sentButtons[0] = (unsigned char)held; // the real button is held: its release goes over and drops the files there
     snprintf(line, cap, "{\"event\":\"edge\",\"side\":\"%s\",\"offset\":%.4f,\"drag\":{\"paths\":%s}}", side_name(s), offset, json);
     emit(line);
+    if (!held) {
+      JOut k;
+      jo_begin(&k);
+      jo_str(&k, "t", "k.mu");
+      jo_num(&k, "b", 0);
+      forward(jo_end(&k));
+    }
   }
   free(line);
   free(json);

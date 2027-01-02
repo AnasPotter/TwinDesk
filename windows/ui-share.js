@@ -39,7 +39,8 @@ UI.tab({
     const customRow = UI.row(t('Custom size'), t('Width and height in pixels, from 320 to 7680 each.'), [customSize]);
     const scaleNote = el('div', { class: 'note' }, [el('span', { text: t('Set text and app sizes for this screen in Windows Settings › System › Display.') })]);
     const streamSizes = [
-      { value: 1080, label: t('1080p (1920 × 1080), fastest') },
+      { value: 720, label: t('720p (1280 × 720), fastest') },
+      { value: 1080, label: '1080p (1920 × 1080)' },
       { value: 1440, label: t('1440p (2560 × 1440), sharper') },
       { value: 2160, label: t('4K (3840 × 2160), sharpest') },
       { value: 0, label: t('Full size') },
@@ -56,10 +57,14 @@ UI.tab({
     // Frame rate: the monitor's refresh rate unless capped (pcscreen.js; a change starts a new session).
     const frameRate = UI.select([
       { value: 0, label: t('Match the display') },
+      { value: 120, label: t('120 fps') },
       { value: 60, label: t('60 fps') },
       { value: 30, label: t('30 fps, lighter') },
     ], (v) => set({ fps: Number(v) }));
     const codecRow = UI.codecRow((v) => set({ codec: v })); // Encoder (shared/screencodec.js)
+    const wayRow = UI.wayRow((v) => set({ webrtc: v })); // TdStream or WebRTC (TwinDesk 4)
+    const soundQuality = UI.select([{ value: 0, label: t('Automatic') }, ...[64, 96, 128, 192].map((v) => ({ value: v, label: v + ' kbps' }))], (v) => set({ soundKbps: Number(v) }));
+    const soundQualityRow = UI.row(t('Sound quality'), t('Automatic is 128 kbps, and less while the network is slow.'), [soundQuality]); // TwinDesk 4
     const captureRow = UI.captureRow((v) => set({ capture: v })); // Capture (native-screen.js)
     const sound = UI.switch((v) => set({ sound: v }), { label: t('Include sound') });
     const input = UI.switch((v) => set({ input: v }), { label: t('Receive input') });
@@ -81,19 +86,23 @@ UI.tab({
     missing.style.alignItems = 'center';
     missing.style.justifyContent = 'space-between';
 
+    const web = UI.webShare && UI.webShare.card(), tail = UI.webShare && UI.webShare.tailscale(); // in a browser, one QR code
     body.append(
       missing,
       UI.groupedSections([
-        { id: 'screens', title: t('Screens'), cards: [UI.card(t('Screen'), [UI.row(t('Mode'), '', [mode]), monitorRow, extendRow, customRow, scaleNote])] },
-        { id: 'quality', title: t('Quality'), cards: [UI.card(t('Quality'), [UI.row(t('Resolution'), t('Limits video height, preserving aspect ratio. Full size sends the original pixels.'), [streamSize]), UI.row(t('Quality'), t('For each screen shown.'), [quality]), UI.row(t('Frame rate'), '', [frameRate]), paceRow, codecRow, captureRow], { cls: 'keep-on' })] },
-        { id: 'sound', title: t('Sound and control'), cards: [UI.card(t('Sound and control'), [UI.row(t('Include sound'), '', [sound]), inputRow], { cls: 'keep-on' }), UI.card(t('Remote'), [remoteRow], { cls: 'keep-on' })] },
-        { id: 'stats', title: t('Statistics'), cards: [details] },
+        { id: 'screens', title: t('Screens'), cards: [web && web.el, UI.card(t('Screen'), [UI.row(t('Mode'), '', [mode]), monitorRow, extendRow, customRow, scaleNote])] },
+        { id: 'quality', title: t('Quality'), cards: [UI.card(t('Quality'), [UI.row(t('Resolution'), t('Limits video height, preserving aspect ratio. Full size sends the original pixels.'), [streamSize]), UI.row(t('Quality'), t('For each screen shown.'), [quality]), UI.row(t('Frame rate'), '', [frameRate]), paceRow, wayRow, codecRow, captureRow, soundQualityRow], { cls: 'keep-on' })] },
+        { id: 'sound', title: t('Sound and control'), cards: [UI.card(t('Sound and control'), [UI.row(t('Include sound'), '', [sound]), inputRow], { cls: 'keep-on' }), UI.card(t('Remote'), [remoteRow], { cls: 'keep-on' }), UI.padShortcut && UI.padShortcut()] },
+        ...(tail ? [{ id: 'tailscale', title: t('Tailscale'), cards: tail.cards }] : []),
+        { id: 'stats', title: t('Statistics'), cards: [UI.untitled(details)] },
         // The display driver last: installed once, rarely touched.
         { id: 'driver', title: t('Display driver'), cards: [UI.card('', [driver, note], { cls: 'keep-on' })] },
       ]),
     );
 
     return (s) => {
+      if (web) web.update(s);
+      if (tail) tail.update(s);
       const p = s.pcScreen;
       const v = p.vdd;
       const connected = s.link.state === 'connected';
@@ -101,7 +110,7 @@ UI.tab({
       mode.el.querySelectorAll('button').forEach((b, i) => { b.disabled = p.busy || (i === 1 && !v.installed); });
       monitor.options(p.monitors.map((m) => ({ value: m.id, label: UI.monitorLabel(m.label) })));
       monitor.set(p.monitor || (p.monitors.find((m) => /\(main\)$/.test(m.label)) || p.monitors[0] || { id: '' }).id);
-      const others = p.others || []; // a phone showing every monitor (shared/pcscreen-all.js)
+      const others = p.others || []; // a phone showing every monitor (core/engine/screenall.h)
       monitorRow.hidden = p.mode === 'extend';
       monitorRow.setHint(p.monitors.length > 1 ? t('A phone that shows every screen gets this one first, with the sound.') : '');
       extendRow.hidden = p.mode !== 'extend';
@@ -115,8 +124,11 @@ UI.tab({
       quality.set(p.mbps);
       frameRate.set(p.fps || 0);
       paceRow.render(s);
-      codecRow.render(p.codec);
-      captureRow.render(p.capture);
+      wayRow.render(p.webrtc, p.ways);
+      soundQuality.set(p.soundKbps || 0);
+      soundQualityRow.hidden = !p.ways || p.webrtc;
+      codecRow.render(p.codec, p.ways);
+      captureRow.render(p.capture, p.own, p.ways);
       sound.set(p.sound);
       input.set(p.input);
       remote.set(p.remote);

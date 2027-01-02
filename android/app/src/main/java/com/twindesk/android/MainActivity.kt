@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -88,7 +90,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-class MainActivity : ComponentActivity() {
+// The activity itself (AndroidManifest.xml): .MainActivity is its launcher name (AppIcon.kt).
+class HomeActivity : MainActivity()
+
+open class MainActivity : ComponentActivity() {
     private var resumed = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -161,6 +166,7 @@ private enum class Tab(val title: String, val icon: ImageVector, val colors: Lis
     Keyboard("Keyboard", Ico.keyboard, grad(0xFFD1D1D6, 0xFF8E8E93), "Input"),
     Remote("Remote", Ico.remote, grad(0xFFBF5AF2, 0xFF8944AB), "Input"),
     Apps("Apps", Ico.apps, grad(0xFF64D2FF, 0xFF5E5CE6), "Display"), // the computer's apps, each window in its own window (PcAppsPage.kt)
+    Terminal("Terminal", Ico.terminal, grad(0xFF5A5A62, 0xFF1F1F24), "Input"), // the computer's, only while it has one for phones (Term.kt)
     Deck("Deck", Ico.deck, grad(0xFFBF5AF2, 0xFF5E5CE6), "Input"), // only while the computer offers it (Deck.kt)
     Plugins("Plugins", Ico.plugins, grad(0xFFA48BFF, 0xFF7C5CFF), "More"), // only while a plugin on the computer has a page for the phone (PluginPages.kt)
     Clipboard("Clipboard", Ico.clipboard, grad(0xFF64D2FF, 0xFF30B0C7), "Share"),
@@ -203,7 +209,7 @@ private fun navKind(core: Core) = when { core.host != null -> "computer"; !core.
 // in the bar by default first when there is none yet.
 private fun arrangeStart(core: Core, kind: String, default: Boolean, own: Boolean): ArrangeStart {
     val caps = if (kind == "tv") setOf("tv", "trackpad") else core.peer.defaultCaps(kind)
-    val has = { t: Tab -> core.moduleOn(t.name.lowercase()) && (kind == "computer" || (if (kind == NavOrder.NONE) t != Tab.Deck else if (kind == navKind(core)) peerShown(core, t) else peerHas(t, core.peer.myCaps()) { it in caps })) }
+    val has = { t: Tab -> core.moduleOn(t.name.lowercase()) && (kind == "computer" || (if (kind == NavOrder.NONE) t != Tab.Deck && t != Tab.Terminal else if (kind == navKind(core)) peerShown(core, t) else peerHas(t, core.peer.myCaps()) { it in caps })) }
     val saved = if (default) null else NavOrder.load(core.store, kind)
     val first = defaultBar(kind).filter(has).take(4)
     val tabs = (if (saved != null) ordered(core, kind, own) else navs(core, first + (Tab.entries - first.toSet()), own)).filter { it.group != "bottom" && has(it.tab ?: Tab.Plugins) }
@@ -231,6 +237,7 @@ private fun defaultBar(kind: String) = if (kind == "computer" || kind == NavOrde
 // Home always; with a phone, only what it can do.
 private fun shown(core: Core, t: Tab) = core.moduleOn(t.name.lowercase()) && // General › Modules (Modules.kt)
     (t != Tab.Deck || (core.host != null && core.deck.offered)) && // the computer has the Deck on
+    (t != Tab.Terminal || core.term.offered) &&
     (t != Tab.Plugins || core.pluginPages.pages.isNotEmpty()) &&
     (t != Tab.Apps || core.host?.os.let { it == null || it == "mac" || it == "win" || it == "linux" }) && // a computer's apps
     if (peerMode(core)) peerShown(core, t) else true
@@ -503,7 +510,7 @@ private fun Devices(core: Core, v: Int, open: () -> Unit) {
     val away = Focus.away(core)?.id // it has its own card, above (AwayTile)
     for (h in core.hosts()) {
         if (h.id == host?.id || h.id == away || !core.isNear(h.id)) continue
-        val connecting = link.state == "connecting" && link.host?.id == h.id
+        val connecting = core.connecting(h.id)
         list += Dev(h.id, h.name, false, false, if (connecting) tr("Connecting…") else tr("Nearby · Tap to connect"), connecting) {
             if (peer.connected) peer.disconnect()
             if (host != null) core.switchTo(h) else core.connect(h)
@@ -614,6 +621,7 @@ private fun Page(core: Core, v: Int, resumed: Int, tab: Tab, modifier: Modifier)
                 Tab.Files -> FilesPage(core, v)
                 Tab.Flick -> Unit // above
                 Tab.Rezume -> RezumePage(core, v)
+                Tab.Terminal -> TermPage(core, v)
                 Tab.Drop -> Unit // above
                 Tab.Activity -> ActivityPage(core, v)
                 Tab.Sound -> SoundPage(core, v)
@@ -729,6 +737,9 @@ private fun OverviewPage(core: Core, v: Int, connection: Boolean) {
     } else MacCard { HeroBody(core, v, me, host, link, heroAccent) }
 
 
+    // A phone pairing, asking or connected (PeerUi.kt).
+    if (connection) PhonesNow(core, v)
+
     // Android blocks TwinDesk from the network (#411): say so and how to allow it, wherever it shows.
     if (core.discovery.lanBlocked) LanBlockedNote()
 
@@ -779,7 +790,7 @@ private fun OverviewPage(core: Core, v: Int, connection: Boolean) {
         var first = false
         for (h in hosts) {
             val near = core.isNear(h.id)
-            MacRow(h.name, if (link.state == "connecting" && link.host?.id == h.id) tr("Connecting…") else if (near && !core.discovery.found.containsKey(h.id)) tr("Paired · Nearby over Bluetooth") else if (near) tr("Paired · Nearby") else tr("Paired · Not nearby"), first, icon = Ico.display) {
+            MacRow(h.name, if (core.connecting(h.id)) tr("Connecting…") else if (near && !core.discovery.found.containsKey(h.id)) tr("Paired · Nearby over Bluetooth") else if (near) tr("Paired · Nearby") else tr("Paired · Not nearby"), first, icon = Ico.display) {
                 Secondary(tr("Forget"), pal.muted) { core.forget(h.id) }
                 // Nearby: Take over (a phone's hello takes the computer from whoever has it).
                 Primary(if (near) tr("Take over") else tr("Connect")) { core.connect(h) }
@@ -790,7 +801,10 @@ private fun OverviewPage(core: Core, v: Int, connection: Boolean) {
             MacRow(f.name, "${if (f.os == "mac") "Mac" else if (f.os == "linux") "Linux" else "PC"} · ${if (f.address.startsWith("ble:") || f.address.startsWith("blp:")) tr("Bluetooth") else f.address}", first, icon = Ico.display) { Secondary(tr("Pair")) { core.pair(f) } }
             first = false
         }
-        if (first) MacRow(tr("Looking for computers…"), if (core.bleOn && core.ble.allowed()) tr("Open TwinDesk on a computer on this network or in Bluetooth range") else tr("Open TwinDesk on a computer on this network"), true)
+        // Phones, tablets and TVs beside the computers.
+        val phones = if (core.peer.on) core.peer.nearby().filter { !(core.peer.connected && core.peer.peerId == it.id) } else emptyList()
+        for (f in phones) PhoneRow(core, f)
+        if (phones.isEmpty() && hosts.none { core.isNear(it.id) } && core.nearby().none { f -> hosts.none { it.id == f.id } }) MacRow(tr("Looking for devices…"), if (core.bleOn && core.ble.allowed()) tr("Open TwinDesk on the other device, on this network or in Bluetooth range") else tr("Open TwinDesk on the other device, on this network"))
         BleSwitch(core, tr("Allow Nearby devices permission in General"), icon = Ico.bluetooth)
         var addr by remember { mutableStateOf("") }
         Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(pal.line))
@@ -806,7 +820,7 @@ private fun OverviewPage(core: Core, v: Int, connection: Boolean) {
     }
 
     // Connect with Android (PeerUi.kt): another phone, beside the computer, at the bottom.
-    if (connection) AndroidSection(core, v)
+    if (connection) AndroidSection(core, v, nearHere = host != null)
 }
 
 // Discovery.lanBlocked: Android refuses TwinDesk's packets to the network. On Android 17 that is local
@@ -1339,6 +1353,8 @@ private fun ScreenPage(core: Core, v: Int) {
             MacRow(tr("Drag"), tr("Select or move windows"))
             MacRow(tr("Two fingers"), tr("Scrolls"))
         }
+        SwitchRow(tr("On-screen mouse"), tr("Lies beside the pointer, with two buttons and a wheel. Slide it to move the pointer."), core.store.flag("screen.mouse", false)) { s.setOpt("screen.mouse", it) }
+        SwitchRow(tr("Keyboard for text fields"), tr("Comes up by itself when you tap a text field. Needs TwinDesk 4 on {name}.", "name" to name), core.store.flag("screen.autoKeyboard", false)) { s.setOpt("screen.autoKeyboard", it) }
         if (!s.inputOn) MacRow(tr("Input is off"), tr("Input refused. Share screen › Receive input on {name}.", "name" to name))
     }
     MacCard(tr("Gamepad")) {
@@ -1358,7 +1374,10 @@ private fun ScreenPage(core: Core, v: Int) {
         @Suppress("UNUSED_EXPRESSION") v // capture the revision in this remembered content
         // The same setting as Share screen › Resolution on the computer (pair.sync "res"): either side changes both.
         MacRow(tr("Resolution"), tr("Share screen › Resolution on {name}", "name" to name), first = true) {
-            Choice(listOf(1080 to "1080p", 1440 to "1440p", 2160 to "4K", 0 to tr("Full")), res.toIntOrNull(), fill = LocalConfiguration.current.screenWidthDp < 600) { core.sync.setValue("res", it) }
+            Choice(listOf(720 to "720p", 1080 to "1080p", 1440 to "1440p", 2160 to "4K", 0 to tr("Full")), res.toIntOrNull(), fill = LocalConfiguration.current.screenWidthDp < 600) { core.sync.setValue("res", it) }
+        }
+        if (TdNative.there) MacRow(tr("Stream"), tr("TdStream is the fastest. Where it can’t get through, WebRTC takes over.")) {
+            Choice(listOf(false to "TdStream", true to "WebRTC"), s.webrtc, fill = LocalConfiguration.current.screenWidthDp < 600) { s.setWebrtc(it) }
         }
         SwitchRow(tr("{name}’s sound with the screen", "name" to name), tr("When {name} shares audio with its screen", "name" to name), core.store.flag("screen.sound", false)) { s.setOpt("screen.sound", it) }
         SwitchRow(tr("Smooth motion"), tr("Smoother, about one frame of delay"), core.store.flag("screen.smooth", false)) { s.setOpt("screen.smooth", it) }
@@ -2251,7 +2270,7 @@ private fun GeneralPage(core: Core, v: Int) {
     if (tab == "security") {
         BankCard(core, v) // banking apps: debugging off and TwinDesk closes (BankGuard.kt)
     }
-    if (tab == "appearance") AppearanceCard()
+    if (tab == "appearance") { AppearanceCard(); AppIconCard() }
     if (tab == "language") LanguageCard(core)
     if (tab == "general") {
         MacCard(tr("This device")) {
