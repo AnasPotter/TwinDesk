@@ -1428,7 +1428,13 @@ private:
       return x ? x->message(m, ws) : void();
     }
     if (!several_ || !js::truthy(m["ch"])) {
-      screensOf(id).message(m, ws);
+      Screens &x = screensOf(id);
+      const bool watched = x.pcScreen().watched();
+      x.message(m, ws);
+      // A phone's viewer is open again (only it says `all`), and forgot the other screens it had: they say what they are once more.
+      if (!watched && m["t"].is("screen.policy") && m["all"] && m["accept"].yes()) {
+        for (int ch = 1; ch <= ScreenSet::kMore; ch++) if (Screens *e = streamOf(several_ ? id : "", ch); e && e->pcScreen().sharing()) e->pcScreen().tellAgain();
+      }
       return several_ && state && on ? follow(id, m) : void();
     }
     const int ch = m["ch"].i();
@@ -2154,7 +2160,7 @@ private:
     linkUp(c), droid().welcome(c);
     log("Connected: " + c.name + (c.tds ? ", it has TdStream" : ", no TdStream there"));
     if (discovery_) discovery_->wantProbes = false;
-    screens().welcome(), clip_->welcome(), sound_->welcome(), mic_->welcome(c.deviceId), box_->connected(), refused_.clear(), fclip_->connected(true), notifs_->welcome(c.deviceId), hud_->session(true), hand_->welcome(c.deviceId), near_->welcome(), iphone_->welcome(c), hub_->welcome(), chats_->welcome(c.deviceId), ctl_->welcome(), pairs_->welcome(c.deviceId), push();
+    streams("", [](Screens &x) { x.welcome(); }), clip_->welcome(), sound_->welcome(), mic_->welcome(c.deviceId), box_->connected(), refused_.clear(), fclip_->connected(true), notifs_->welcome(c.deviceId), hud_->session(true), hand_->welcome(c.deviceId), near_->welcome(), iphone_->welcome(c), hub_->welcome(), chats_->welcome(c.deviceId), ctl_->welcome(), pairs_->welcome(c.deviceId), push();
     remote_->welcome(c, padLane_);
     if (plug_) plug_->up(c.deviceId);
     if (drive_) drive_->up(c.deviceId);
@@ -2189,7 +2195,7 @@ private:
     if (const auto a = macApps_.find(""); a != macApps_.end() && a->second) a->second->closed();
     if (flick_) flick_->flick().closed("");
     if (moving_) moving_->closed(id, name);
-    letGo(), screens().closed(), clip_->closed(), sound_->closed(name), mic_->closed(id), box_->closed(), fclip_->closed(id), fclip_->connected(false);
+    letGo(), streams("", [](Screens &x) { x.closed(); }), clip_->closed(), sound_->closed(name), mic_->closed(id), box_->closed(), fclip_->closed(id), fclip_->connected(false);
     if (notifs_) notifs_->closed(id);
     if (hud_) hud_->session(false);
     if (near_) near_->closed();

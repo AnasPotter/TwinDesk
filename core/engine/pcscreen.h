@@ -120,6 +120,7 @@ public:
   bool watched() const override { return mac_.accept; }
   void part(bool on) override { part_ = on; }
   bool wantsAll() const { return mac_.accept && takesMore() && mac_.all && mode_ == "mirror" && on_.connected() && on_.transport() != "ble"; } // its viewer shows all our real monitors (screenall.h)
+  bool sharing() const { return mode_ != "off"; }
   std::string mirrored() const; // the monitor Mirror shows
   std::pair<std::string, std::string> how() const override { return {status_.status, status_.error}; }
   int session() const { return sending_ ? sending_->session : 0; }

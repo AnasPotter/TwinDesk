@@ -978,13 +978,7 @@ class Screen(core: Core) : Feature(core) {
         resetVideo()
         state = null
         lastInfo = null
-        val h = this.host
-        if (h != null) {
-            for (ch in extraChannels) h.post(msg("screen.state", "ch" to ch, "on" to false))
-            h.post(msg("stream.stop"))
-        }
-        extraChannels.clear()
-        pictures?.leaveMore()
+        this.host?.post(msg("stream.stop"))
         // A new session: a desktop wait of the last one is dropped, its decoded frame forgotten (#264).
         sessionEpoch++
         endPreviewSession()
@@ -995,6 +989,9 @@ class Screen(core: Core) : Feature(core) {
         core.changed()
         val session = previewSession
         pendingTimer.post {
+            for (ch in extraChannels) this.host?.post(msg("screen.state", "ch" to ch, "on" to false))
+            extraChannels.clear()
+            pictures?.leaveMore()
             decodedCapture = null
             refreshFollowups = 0
             cancelDesktopWait()

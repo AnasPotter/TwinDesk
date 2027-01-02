@@ -1894,7 +1894,7 @@
     cancelViewTouch();
     if (slots.size) { slots.clear(); tcSend(); }
     if (penNear || penLast || penHeld.size) penLeave();
-    for (const [b, ch] of held) sendOn(ch || 0, { t: 'in.mu', x: mouseLast.x, y: mouseLast.y, b });
+    for (const b of held.keys()) sendOn(extras.has(mouseLast.ch) ? mouseLast.ch : 0, { t: 'in.mu', x: mouseLast.x, y: mouseLast.y, b }); // where it is
     held.clear();
     for (const code of keyHeld) send({ t: 'in.ku', code });
     keyHeld.clear();
@@ -1940,8 +1940,8 @@
     if (e.pointerType === 'touch') return fingerUp(e);
     const b = BUTTONS[e.button];
     if (!held.has(b)) return;
-    const ch = held.get(b) || 0;
     held.delete(b);
+    const ch = hitChannel(e.clientX, e.clientY); // where it's let go, also on another screen
     const p = norm(e.clientX, e.clientY, true, ch);
     if (p) sendOn(ch, { t: 'in.mu', x: p.x, y: p.y, b });
   });

@@ -573,7 +573,18 @@ async function everyScreenUnder() {
   assert.ok(!html.classList.contains('under') && !f.main.classList.contains('under'));
 }
 
+// A mouse held on one screen and let go on another: let go there, in the middle of it.
+async function mouseDragCrosses() {
+  const f = fixture(800, 400);
+  await setupMulti(f);
+  const mouse = { pointerType: 'mouse' }, n = f.sent.length;
+  f.pointer('pointerdown', 1, 600, 200, mouse); f.pointer('pointermove', 1, 200, 200, mouse); f.pointer('pointerup', 1, 200, 200, mouse);
+  assert.deepStrictEqual(f.sent.slice(n).filter((m) => m.t.startsWith('in.')).map((m) => [m.t, m.ch || 0]), [['in.md', 0], ['in.mm', 1], ['in.mu', 1]]);
+  assert.ok(Math.abs(f.sent.at(-1).x - 0.5) < 0.01);
+}
+
 async function main() {
+  await mouseDragCrosses();
   await everyScreenUnder();
   await peekingIsLight();
   await dragCrosses();
