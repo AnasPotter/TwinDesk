@@ -57,8 +57,8 @@ int main() {
         };
         h.link = [&](const Json &l, std::function<void(const Json &)> done) {
           const std::string &p = l["path"].s();
-          if (l["op"].is("read")) return done(Json{{"args", places::read(p)}});
-          did.push(Json{{"link", places::base(p)}, {"how", l["op"]}, {"o", l["o"]}});
+          if (l["how"].is("read")) return done(Json{{"args", places::read(p)}});
+          did.push(Json{{"link", places::base(p)}, {"how", l["how"]}, {"o", l["o"]}});
           places::write(p, l["o"]["args"].s()), done(true);
         };
         h.package = [&](const Json &a, std::function<void(const Json &)> done) { did.push(Json{{"package", a}}), done(m["package"]); };

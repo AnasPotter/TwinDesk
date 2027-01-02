@@ -124,6 +124,7 @@ private:
   void queue(const char *op, Json a, bool wait) {
     Json m{{"op", op}};
     for (const auto &[k, v] : a.map()) m.set(k, v);
+    m.set("op", op); // whatever `a` has
     if (wait) m.set("s", 1);
     const std::string s = m.text();
     std::string b(4, 0);

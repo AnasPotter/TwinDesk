@@ -134,7 +134,7 @@ void AppMacApps::write(const Json &a, std::function<void(S)> done) {
     if (!win && error.empty()) error = places::write(desktopFile(menu, id), MacApps::desktop(a, peer, target, icon));
     if (!win || !error.empty()) return [done, error] { done(error); };
     auto path = places::join(menu, MacApps::linkName(a["name"].s()));
-    Json made{{"path", path}, {"op", places::taken(path) ? "replace" : "create"}, {"o", link(a, peer, target, icon)}};
+    Json made{{"path", path}, {"how", places::taken(path) ? "replace" : "create"}, {"o", link(a, peer, target, icon)}};
     return [this, life, made, done] {
       if (!life.expired()) p_.window.call("link", made, [done](const Json &ok) { done(ok ? "" : "Windows refused the shortcut"); });
     };
@@ -170,7 +170,7 @@ void AppMacApps::readLinks(const S &id, std::shared_ptr<std::vector<S>> files, s
   if (files->empty()) return done("");
   auto f = files->back();
   files->pop_back();
-  p_.window.call("link", Json{{"op", "read"}, {"path", places::join(h_.menu, f)}},
+  p_.window.call("link", Json{{"how", "read"}, {"path", places::join(h_.menu, f)}},
                  [this, life = std::weak_ptr<bool>(alive_), files, f, id, done](const Json &l) {
                    if (life.expired()) return;
                    auto args = l["args"].s();

@@ -598,7 +598,7 @@ struct System::Data {
     const std::wstring path = wide(m["path"].s());
     const bool there = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&l))) || FAILED(l.As(&f)) || FAILED(l.As(&p))) return false;
-    if (m["op"].is("read")) {
+    if (m["how"].is("read")) {
       if (FAILED(f->Load(path.c_str(), STGM_READ))) return {};
       wchar_t target[MAX_PATH] = L"", args[1024] = L"", cwd[MAX_PATH] = L"", about[1024] = L"", icon[MAX_PATH] = L"";
       int n = 0;
@@ -609,7 +609,7 @@ struct System::Data {
       PropVariantClear(&v);
       return Json{{"target", narrow(target)}, {"args", narrow(args)}, {"cwd", narrow(cwd)}, {"description", narrow(about)}, {"icon", narrow(icon)}, {"iconIndex", n}, {"appUserModelId", id}};
     }
-    if (!m["op"].is("create") && (!there || (m["op"].is("update") && FAILED(f->Load(path.c_str(), STGM_READWRITE))))) return false;
+    if (!m["how"].is("create") && (!there || (m["how"].is("update") && FAILED(f->Load(path.c_str(), STGM_READWRITE))))) return false;
     const Json &o = m["o"];
     if (o["target"]) l->SetPath(wide(o["target"].s()).c_str());
     if (o["args"].kind() == Json::String) l->SetArguments(wide(o["args"].s()).c_str());

@@ -1022,7 +1022,7 @@ void AppAndroid::pin(const std::string &key, const std::string &name) {
     Json o = start(key);
     o.set("description", called + " on " + peer + " (TwinDesk)"), o.set("appUserModelId", "org.macshare.phoneapp." + MacApps::key(key));
     if (!file.empty()) o.set("icon", file), o.set("iconIndex", 0);
-    p_.window.call("link", Json{{"path", path}, {"op", there->second ? "replace" : "create"}, {"o", o}}, [this, called, bad, w = std::weak_ptr<bool>(alive_)](const Json &ok) {
+    p_.window.call("link", Json{{"path", path}, {"how", there->second ? "replace" : "create"}, {"o", o}}, [this, called, bad, w = std::weak_ptr<bool>(alive_)](const Json &ok) {
       if (w.expired()) return;
       ok ? popup("home", called + " is in Start › TwinDesk Apps") : bad("Windows refused the shortcut");
     });
