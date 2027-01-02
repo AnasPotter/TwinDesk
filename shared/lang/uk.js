@@ -536,6 +536,8 @@
   "Done": "Готово",
   "Don’t skip": "Не пропускати",
   "Connection troubleshooter": "Усунення несправностей підключення",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.",
   "Transport": "Спосіб зв’язку",
   "Round-trip time": "Час передавання туди й назад",
   "Identity could not be verified": "Ідентичність не підтверджено",

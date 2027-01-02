@@ -339,7 +339,29 @@ void Firewall::fixLinux() {
   });
 }
 
-// ---- both ----
+// ---- Mac ----
+
+void Firewall::mac(std::function<void(const Json &)> done) {
+  static constexpr char alf[] = "/usr/libexec/ApplicationFirewall/socketfilterfw";
+  const Json unknown{{"ok", Json()}};
+  h_.run({alf, "--getglobalstate"}, 8000, mine([this, done, unknown](const Ran &r) {
+    const size_t at = r.out.rfind("(State = ");
+    if (r.code != 0 || at == r.out.npos) return done(unknown);
+    const std::string state = r.out.substr(at);
+    if (state == "(State = 0)") return done(Json{{"ok", true}});
+    if (state == "(State = 2)") return done(Json{{"ok", false}, {"blockAll", true}});
+    if (state != "(State = 1)" || h_.macExe->empty()) return done(unknown);
+    h_.run({alf, "--getappblocked", *h_.macExe}, 8000, mine([this, done, unknown](const Ran &r) {
+      if (r.code != 0) return done(unknown);
+      const std::string said = "Incoming connection to " + *h_.macExe + " is ";
+      if (r.out == said + "blocked." || r.out == said + "blocked") return done(Json{{"ok", false}});
+      if (r.out == said + "permitted." || r.out == said + "permitted") return done(Json{{"ok", true}});
+      done(unknown);
+    }));
+  }));
+}
+
+// ---- all ----
 
 void Firewall::found(Json r) { r.set("checking", false), fw_ = std::move(r), h_.change(); }
 void Firewall::failed(const std::string &why) { fw_.set("checking", false), fw_.set("message", "Not fixed: " + why), h_.change(); }
@@ -348,10 +370,12 @@ void Firewall::check() {
   fw_.set("checking", true), h_.change();
   const auto then = [this](const Json &r) { found(r); };
   if (h_.ps) return windows(then);
+  if (h_.macExe) return mac(then);
   const Json f = h_.kept(); // ufw was fixed, and for the ports in use now
   linux_(js::truthy(f["fixed"]) && (js::truthy(f["ports"]) ? f["ports"].s() : "47800/47801") == std::to_string(h_.tcp) + "/" + std::to_string(h_.udp), then);
 }
 void Firewall::fix() {
+  if (h_.macExe) return;
   fw_.set("checking", true), h_.change();
   h_.ps ? fixWindows() : fixLinux();
 }

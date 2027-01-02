@@ -7,6 +7,7 @@
 #include "../places.h"
 #include "../startlogin.h"
 #include "world.h"
+#include <cassert>
 using namespace td;
 
 namespace {
@@ -36,6 +37,53 @@ void env(const Json &v) {
   (void)v;
 #endif
 }
+
+void macFirewall() {
+  const std::string exe = "/Applications/TwinDesk Test.app/Contents/MacOS/twindesk-engine";
+  const std::string alf = "/usr/libexec/ApplicationFirewall/socketfilterfw";
+  const std::vector<std::vector<std::string>> commands{{alf, "--getglobalstate"}, {alf, "--getappblocked", exe}};
+  const Firewall::Ran on{0, "Firewall is enabled. (State = 1)"};
+  const Firewall::Ran all{0, "Firewall is blocking all non-essential incoming connections. (State = 2)"};
+  const Firewall::Ran blocked{0, "Incoming connection to " + exe + " is blocked."};
+  const auto check = [&](const std::vector<Firewall::Ran> &answers, const Json &ok, bool blockAll = false) {
+    Time clock;
+    Firewall::Hooks h;
+    h.macExe = exe;
+    h.kept = [] { return Json(); };
+    size_t at = 0;
+    std::function<void(const Firewall::Ran &)> reply;
+    h.run = [&](const auto &cmd, int ms, auto done) {
+      assert(at < answers.size() && cmd == commands.at(at) && ms == 8000);
+      reply = std::move(done);
+      at++;
+    };
+    h.change = [] {};
+    Firewall f(clock, h);
+    f.check();
+    for (const auto &a : answers) {
+      assert(f.view()["checking"].yes() && reply);
+      auto done = std::move(reply);
+      reply = nullptr;
+      done(a);
+    }
+    assert(!reply && at == answers.size() && f.view()["checking"].is(false));
+    assert(f.view()["ok"].text() == ok.text() && f.view()["blockAll"].yes() == blockAll);
+  };
+  check({{0, "Firewall is disabled. (State = 0)"}}, true);
+  check({all}, false, true);
+  check({on, blocked}, false);
+  check({on, {0, "Incoming connection to " + exe + " is blocked"}}, false);
+  check({on, {0, "Incoming connection to " + exe + " is permitted."}}, true);
+  check({on, {0, "The application is not part of the firewall"}}, Json());
+  check({on, {1, blocked.out}}, Json());
+  check({on, {-1, blocked.out}}, Json());
+  check({{1, all.out}}, Json());
+  check({{0, "Firewall is in undefined state."}}, Json());
+  check({{0, "Firewall is in bootstrap mode. (State = 3)"}}, Json());
+  check({{0, all.out + "\nAnother line"}}, Json());
+  check({on, {0, "A different application is blocked."}}, Json());
+  check({on, {0, blocked.out + "\nAnother line"}}, Json());
+}
 } // namespace
 
 #ifdef __linux__
@@ -63,6 +111,7 @@ int feed(const std::string &writer) {
 #endif
 
 int main(int argc, char **argv) {
+  macFirewall();
 #ifdef __linux__
   if (argc > 2 && std::string(argv[1]) == "feed") return feed(argv[2]);
 #endif

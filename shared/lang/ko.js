@@ -536,6 +536,8 @@
   "Done": "완료",
   "Don’t skip": "건너뛰지 않기",
   "Connection troubleshooter": "연결 문제 해결사",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.",
   "Transport": "전송 방식",
   "Round-trip time": "왕복 시간",
   "Identity could not be verified": "신원이 확인되지 않음",

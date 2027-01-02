@@ -536,6 +536,8 @@
   "Done": "නිමයි",
   "Don’t skip": "මඟ නොහරින්න",
   "Connection troubleshooter": "සම්බන්ධතා ගැටලු විසඳන්නා",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.",
   "Transport": "ප්‍රවාහනය",
   "Round-trip time": "Round-trip time",
   "Identity could not be verified": "අනන්‍යතාවය තහවුරු කළ නොහැකි විය",

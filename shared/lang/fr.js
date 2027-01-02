@@ -530,6 +530,8 @@
   "Done": "Terminé",
   "Don’t skip": "Ne plus ignorer",
   "Connection troubleshooter": "Résolution des problèmes de connexion",
+  "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.": "The macOS firewall blocks incoming connections to TwinDesk. In System Settings › Network › Firewall › Options, set twindesk-engine to “Allow incoming connections”, then select Check again.",
+  "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.": "The macOS firewall blocks all incoming connections. In System Settings › Network › Firewall › Options, turn off “Block all incoming connections”, then select Check again.",
   "Transport": "Transport",
   "Round-trip time": "Temps aller-retour",
   "Identity could not be verified": "Identité non vérifiée",
