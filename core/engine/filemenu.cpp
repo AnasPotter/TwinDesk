@@ -559,7 +559,7 @@ void Windows::links(const Peers &in) {
     if (!p.id.empty()) add(kTo + p.id);
     const std::string file = places::join(h_.sendTo, p.name + kSuffix);
     const bool qr = p.id == kQr && k + 1 == l.size();
-    h_.link(Json{{"op", places::taken(file) ? "replace" : "create"}, {"path", file}, {"o", Json{{"target", h_.exe}, {"args", args}, {"description", qr ? std::string("Share with a device without TwinDesk, by QR code") : "Send to " + p.name + " with TwinDesk"}, {"icon", h_.icon}, {"iconIndex", 0}}}},
+    h_.link(Json{{"how", places::taken(file) ? "replace" : "create"}, {"path", file}, {"o", Json{{"target", h_.exe}, {"args", args}, {"description", qr ? std::string("Share with a device without TwinDesk, by QR code") : "Send to " + p.name + " with TwinDesk"}, {"icon", h_.icon}, {"iconIndex", 0}}}},
       [this, live, k, done, make = w.lock()](const Json &ok) {
         if (live.expired()) return;
         if (!ok.yes()) return h_.log("Windows refused the Send to shortcut"), done(false);
@@ -570,7 +570,7 @@ void Windows::links(const Peers &in) {
   *look = [this, live, old, make, w = std::weak_ptr<std::function<void(size_t)>>(look)](size_t k) {
     if (live.expired()) return;
     if (k == old.size()) return (*make)(0);
-    h_.link(Json{{"op", "read"}, {"path", old[k]}}, [live, f = old[k], k, look = w.lock()](const Json &m) {
+    h_.link(Json{{"how", "read"}, {"path", old[k]}}, [live, f = old[k], k, look = w.lock()](const Json &m) {
       if (live.expired()) return;
       if (m["args"].s().find(kSend) != std::string::npos) places::remove(f);
       (*look)(k + 1);

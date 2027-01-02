@@ -79,7 +79,7 @@ public:
     std::function<std::string(const std::string &, const Json &vars)> t;
     std::function<const Json &()> items; // settings.app.menu
     std::function<void(Command, std::function<void(bool ok, const std::string &why)>)> run; // reg.exe with these
-    std::function<void(const Json &, std::function<void(const Json &)>)> link; // {op: create|replace|read, path, o}
+    std::function<void(const Json &, std::function<void(const Json &)>)> link; // {how: create|replace|read, path, o}
     std::function<void(Json args, std::function<void(const Json &)>)> package; // calls-register.ps1 → {ok} or {error}
     std::function<void(std::function<void(bool)>)> classicMenu; // is Windows 10's whole menu back on 11?
     std::function<void(const std::string &)> log;
